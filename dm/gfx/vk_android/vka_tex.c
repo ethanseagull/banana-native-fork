@@ -1802,11 +1802,34 @@ static void img_limit_update(uint64_t cur_frame) {   // caller holds g_tmu
 }
 typedef struct { vka_img *im; uint64_t last; int gpu; } prune_ent;
 static int prune_cmp(const void *a, const void *b) { const prune_ent *x = a, *y = b; return vktl_order(x->gpu, x->last, y->gpu, y->last); }
+// Age-out (DM_VK_IMG_AGE=<frames>, live, default 0 = off): at most every 60 frames, images unused for that many frames go whatever memory is left, so the
+// cache does not carry the areas the player left until an area change pushes it over (Ocarina of Time on an Odin 2: ~800 MiB outside the working set at each area
+// change, #438). Only images the prune could take and that can be uploaded again: never a GPU-written one (it would come back empty), a held one, a playing video's,
+// one whose submission is not done, or a level child's parent
+static void img_age_out(uint64_t cur_frame) {
+    int age = VKA_ENV("DM_VK_IMG_AGE", 0); static uint64_t last; static prune_ent *c; static int ccap;
+    if (age <= 0 || cur_frame - last < 60) return;
+    last = cur_frame;
+    if (ccap < g_nlive) { ccap = g_nlive + 256; c = realloc(c, (size_t)ccap * sizeof *c); }
+    uint64_t done_fence = vka_done(); int video = dm_movie_playing(), nc = 0;
+    for (int i = 0; i < g_nlive; i++) {
+        vka_img *im = g_live[i];
+        if (im->nkids || im->gpu_owned || !im->last_frame || cur_frame - im->last_frame < (uint64_t)age) continue;
+        if (vktl_evictable(cur_frame, im->last_frame, im->holds, 0, im->is_video && video, im->last_fence && done_fence < im->last_fence, 0)) c[nc++] = (prune_ent){im, im->last_frame, 0};
+    }
+    if (!nc) return;
+    uint64_t freed = 0;
+    for (int k = 0; k < nc; k++) { uint64_t before = g_img_bytes + vka_imem_zbytes(); img_evict_locked(c[k].im); uint64_t after = g_img_bytes + vka_imem_zbytes(); freed += before > after ? before - after : 0; }
+    g_img_evict_n += (uint64_t)nc; g_img_evict_b += freed;
+    static _Atomic int n;
+    if (atomic_fetch_add(&n, 1) < 128) VLOG("image cache age-out: evicted %d images unused for %d+ frames (%.1f MiB freed, %d live remaining, %.1f MiB; DM_VK_IMG_AGE)", nc, age, freed / 1048576.0, g_nlive, (g_img_bytes + vka_imem_zbytes()) / 1048576.0);
+}
 static void vka_tex_prune_locked(void) {
     uint64_t cur_frame = vka_frame();
     if (!cur_frame) return;
     vktl_cfg cfg = img_cfg();
     img_limit_update(cur_frame);
+    img_age_out(cur_frame);
     int pressed = g_psi.pressed;
     uint64_t limit_bytes = g_img_lim, total_bytes = g_img_bytes + vka_imem_zbytes();
     // DM_VK_PRUNE_MS=<ms> (0, the default: all at once): the most replay-thread time a frame gives to evictions. A prune takes the cache from its limit down a sixteenth,
