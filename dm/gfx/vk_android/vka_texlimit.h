@@ -110,14 +110,22 @@ static inline uint64_t vktl_saver_cap(const vktl_cfg *c, uint64_t mem_total, uin
     if (cap < ws_bytes) cap = ws_bytes;
     return cap < VKTL_FLOOR ? VKTL_FLOOR : cap;
 }
-// The limit in bytes; floor when nothing is known. MemAvailable under the reserve (DM_VK_IMG_DEFICIT=1, live, the default): the shortfall comes off the cache's own bytes, so
+// The limit in bytes; floor when nothing is known. MemAvailable under the reserve (DM_VK_IMG_DEFICIT=1, live, the default): half the shortfall comes off the cache's own bytes at each update, so
 // the images outside the working set give it back (the prune never goes under the working set, vktl_target). Without it the limit stayed at the cache's own size while
 // MemAvailable sat ~660 MiB under the reserve with ~800 MiB of the cache outside the working set, and the pressure term only holds until its shrink mark (Ocarina of Time,
 // Odin 2, 11 GiB: lmkd killed the game at 14-15 min in two runs, Forgejo #438). DM_VK_IMG_DEFICIT=0, or DM_VK_IMG_PSI=0: the shortfall is not counted, as before
 static inline uint64_t vktl_limit(const vktl_in *in, const vktl_cfg *c, int pressed) {
     uint64_t lim = UINT64_MAX;
     if (in->mem_total && in->mem_avail) { uint64_t r = vktl_reserve(in->mem_total, c, pressed);
-        uint64_t l = in->mem_avail >= r ? in->img_bytes + (in->mem_avail - r) : c->deficit && c->psi ? vktl_sub(in->img_bytes, r - in->mem_avail) : in->img_bytes;   // (DM_VK_IMG_PSI=0 stays the build before the pressure rule)
+        uint64_t l = in->mem_avail >= r ? in->img_bytes + (in->mem_avail - r) : in->img_bytes;
+        if (in->mem_avail < r && c->deficit && c->psi) {   // (DM_VK_IMG_PSI=0 stays the build before the pressure rule)
+            // Half the shortfall at each update (every 15 frames under pressure, 60 otherwise), not all of it at once: pages the prune frees show in MemAvailable only
+            // later, so the whole shortfall would be taken off again before the first eviction counts. Never under the working set (or the floor): a limit under it
+            // would make every texture miss start a prune that the working set's guard refuses (vktl_prune_due, vktl_guard_ws)
+            uint64_t k = in->ws_bytes > VKTL_FLOOR ? in->ws_bytes : VKTL_FLOOR;
+            l = vktl_sub(in->img_bytes, (r - in->mem_avail) / 2);
+            if (l < k) l = k > in->img_bytes ? in->img_bytes : k;
+        }
         if (l < lim) lim = l; }
     if (in->heap_budget) {   // the budget is the process's whole share of the heap: what else uses it (guest RAM, buffers, other images) is not the cache's
         uint64_t other = vktl_sub(in->heap_usage, in->img_bytes);
