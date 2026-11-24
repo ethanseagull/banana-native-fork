@@ -191,7 +191,15 @@ int main(void) {
     vktl_in small = {.mem_total = 11 * GIB, .mem_avail = 4 * GIB, .img_bytes = 300 * MIB, .ws_bytes = 200 * MIB, .psi_some10 = 90.0};
     CHECK(vktl_limit(&small, &fix, 1) == VKTL_FLOOR, "pressure never goes under the floor");
     vktl_in wk = {.mem_total = 11 * GIB, .mem_avail = 700 * MIB, .img_bytes = 2 * GIB, .ws_bytes = 512 * MIB, .psi_some10 = 40.0};
-    CHECK(vktl_limit(&wk, &fix, 1) == 2 * GIB - (2 * GIB - 512 * MIB) / VKTL_PSI_STEP, "less available than the reserve: the policy still takes back what is not the working set (%llu MiB)", (unsigned long long)(vktl_limit(&wk, &fix, 1) >> 20));
+    CHECK(vktl_limit(&wk, &fix, 1) == 2 * GIB - (11 * GIB / 8 - 700 * MIB), "less available than the reserve: the shortfall comes off the cache, more than the shrink step here (%llu MiB)", (unsigned long long)(vktl_limit(&wk, &fix, 1) >> 20));
+    { vktl_cfg nd = fix; nd.deficit = 0;
+      CHECK(vktl_limit(&wk, &nd, 1) == 2 * GIB - (2 * GIB - 512 * MIB) / VKTL_PSI_STEP, "DM_VK_IMG_DEFICIT=0: only the shrink step (%llu MiB)", (unsigned long long)(vktl_limit(&wk, &nd, 1) >> 20));
+      vktl_in od = {.mem_total = 11 * GIB, .mem_avail = 875 * MIB, .img_bytes = 1764 * MIB, .ws_bytes = 926 * MIB, .psi_some10 = 1.0};   // Ocarina of Time's last line before lmkd (Odin 2, #438)
+      CHECK(vktl_limit(&od, &nd, 1) == 1764 * MIB, "without the shortfall the limit held at the cache's own size (%llu MiB)", (unsigned long long)(vktl_limit(&od, &nd, 1) >> 20));
+      CHECK(vktl_limit(&od, &fix, 1) == 1764 * MIB - (11 * GIB / 8 - 875 * MIB), "with it the cache gives back what MemAvailable lacks (%llu MiB)", (unsigned long long)(vktl_limit(&od, &fix, 1) >> 20));
+      CHECK(vktl_target(vktl_limit(&od, &fix, 1), od.ws_bytes, &fix, 1) >= od.ws_bytes, "never under the working set");
+      vktl_in pk = {.mem_total = 11 * GIB, .mem_avail = 4 * GIB, .img_bytes = 2 * GIB, .ws_bytes = 1 * GIB, .psi_some10 = 1.0};
+      CHECK(vktl_limit(&pk, &fix, 0) == vktl_limit(&pk, &nd, 0), "MemAvailable over the reserve: unchanged"); }
     vktl_in p4 = w; p4.psi_some10 = -1;
     CHECK(vktl_limit(&p4, &fix, 0) == 2 * GIB + 4 * GIB - 512 * MIB && vktl_limit(&p4, &fix, 1) == vktl_limit(&p4, &off, 0), "pressure not known: the RAM rule, and no term");
     // v0.3.1's own shape (limit_031), the regression's: a 5 percent hold at what it holds, an eighth of everything past 15

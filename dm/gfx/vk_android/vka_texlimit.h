@@ -43,8 +43,8 @@ typedef struct {
 enum { VKTL_PSI_STEP = 8 };          // give back at most an eighth of what is not the working set in one update
 
 // The switches: DM_VK_IMG_RESERVE_MB picks the RAM reserve's rule, DM_VK_IMG_PSI the pressure policy, and the three marks the policy's thresholds
-typedef struct { int mb; int psi; double hold, ease, shrink; int saver; } vktl_cfg;   // saver: DM_VK_RAM_SAVER (Game settings > RAM saver: 1; Strong: 2), below
-static inline vktl_cfg vktl_cfg_default(void) { vktl_cfg c = {0, 1, VKTL_PSI_HOLD, VKTL_PSI_EASE, VKTL_PSI_SHRINK, 0}; return c; }
+typedef struct { int mb; int psi; double hold, ease, shrink; int saver; int deficit; } vktl_cfg;   // saver: DM_VK_RAM_SAVER (Game settings > RAM saver: 1; Strong: 2), below; deficit: DM_VK_IMG_DEFICIT (vktl_limit)
+static inline vktl_cfg vktl_cfg_default(void) { vktl_cfg c = {0, 1, VKTL_PSI_HOLD, VKTL_PSI_EASE, VKTL_PSI_SHRINK, 0, 1}; return c; }
 // The values an env switch gave, made safe: a mark that is not a finite positive percent, or an ease mark at or above the hold mark, would press and ease on the same
 // reading and flap the cache at every update, so the default fills in for it (the thrashed cache is worse than the mark the player asked for). DM_VK_IMG_PSI has two
 // policies, 0 and 1, and anything else is the default's
@@ -110,10 +110,15 @@ static inline uint64_t vktl_saver_cap(const vktl_cfg *c, uint64_t mem_total, uin
     if (cap < ws_bytes) cap = ws_bytes;
     return cap < VKTL_FLOOR ? VKTL_FLOOR : cap;
 }
-// The limit in bytes; floor when nothing is known
+// The limit in bytes; floor when nothing is known. MemAvailable under the reserve (DM_VK_IMG_DEFICIT=1, live, the default): the shortfall comes off the cache's own bytes, so
+// the images outside the working set give it back (the prune never goes under the working set, vktl_target). Without it the limit stayed at the cache's own size while
+// MemAvailable sat ~660 MiB under the reserve with ~800 MiB of the cache outside the working set, and the pressure term only holds until its shrink mark (Ocarina of Time,
+// Odin 2, 11 GiB: lmkd killed the game at 14-15 min in two runs, Forgejo #438). DM_VK_IMG_DEFICIT=0, or DM_VK_IMG_PSI=0: the shortfall is not counted, as before
 static inline uint64_t vktl_limit(const vktl_in *in, const vktl_cfg *c, int pressed) {
     uint64_t lim = UINT64_MAX;
-    if (in->mem_total && in->mem_avail) { uint64_t l = in->img_bytes + vktl_sub(in->mem_avail, vktl_reserve(in->mem_total, c, pressed)); if (l < lim) lim = l; }
+    if (in->mem_total && in->mem_avail) { uint64_t r = vktl_reserve(in->mem_total, c, pressed);
+        uint64_t l = in->mem_avail >= r ? in->img_bytes + (in->mem_avail - r) : c->deficit && c->psi ? vktl_sub(in->img_bytes, r - in->mem_avail) : in->img_bytes;   // (DM_VK_IMG_PSI=0 stays the build before the pressure rule)
+        if (l < lim) lim = l; }
     if (in->heap_budget) {   // the budget is the process's whole share of the heap: what else uses it (guest RAM, buffers, other images) is not the cache's
         uint64_t other = vktl_sub(in->heap_usage, in->img_bytes);
         uint64_t l = vktl_sub(in->heap_budget - in->heap_budget / 16, other); if (l < lim) lim = l;
