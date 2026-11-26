@@ -177,6 +177,14 @@ static inline int vktl_evictable(uint64_t cur_frame, uint64_t last_frame, int ho
     if (gpu_owned) return allow_gpu && cur_frame - last_frame >= (uint64_t)VKTL_GPU_FRAMES;
     return cur_frame - last_frame >= (uint64_t)VKTL_KEEP_FRAMES;
 }
+// Whether a GPU-written image may be a candidate at all (vktl_evictable's allow_gpu): the pressure policy pressed past its shrink mark, or MemAvailable under gpu_avail
+// (DM_VK_IMG_GPU_AVAIL_MB, 0 = off). On a 12 GB phone lmkd ends the foreground game with MemAvailable near 650 MiB while PSI some avg10 stays far under the shrink mark
+// (Ocarina of Time on an Odin 2: 3.3 % at one kill; the one 26.9 % reading of another run gave back 747 MiB at once), so the shrink mark alone may never open it.
+// mem_avail 0 = not known: only the shrink mark
+static inline int vktl_gpu_gate(const vktl_cfg *c, int pressed, double psi_some10, uint64_t mem_avail, uint64_t gpu_avail) {
+    if (c->psi == 1 && pressed && psi_some10 >= c->shrink) return 1;
+    return gpu_avail && mem_avail && mem_avail < gpu_avail;
+}
 // Eviction order: images that can be uploaded again before GPU-only ones, then least recently used first (qsort-style: < 0 = a goes first)
 static inline int vktl_order(int gpu_a, uint64_t last_a, int gpu_b, uint64_t last_b) {
     if (gpu_a != gpu_b) return gpu_a - gpu_b;

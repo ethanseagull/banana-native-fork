@@ -1519,6 +1519,7 @@ void vka_tex_soft_stats(char *b, size_t n) { pthread_mutex_lock(&g_tmu); soft_li
 // ---------- Where the image memory goes (diagnostic, the ctl stats) ----------
 // The live images by content and by why the cache keeps them (vktl_evictable's reasons), and the largest ones: for a game whose images in use overrun memory (Mario Kart World,
 // 3.9 GB on a 12 GB device) this says which lever helps - smaller texture assets (soft textures, compressed or resized), render targets (resolution), or images kept by a rule
+static uint64_t g_gpu_evicted;   // GPU-written images the prune took (each made again empty if the game uses it)
 static int g_psi_shrink;    // the pressure policy is pressed past its shrink mark at the last update: GPU-written images may go too (vktl_evictable)
 static int g_img_pinned;    // DM_VK_IMG_LIMIT_MB is set: the pinned limit replaces the policy's rule, its working set and its guard (vktl_ws_active)
 // The texture cache's switches (vka_texlimit.h): DM_VK_IMG_RESERVE_MB picks the RAM reserve's rule, DM_VK_IMG_PSI the pressure policy, and the three marks its thresholds
@@ -1780,7 +1781,15 @@ static void img_limit_update(uint64_t cur_frame) {   // caller holds g_tmu
     lim = vklr_ceiling(lim, ceil_mb << 20);
     // The state vktl_pressure_limit gives RAM back in, and so the one vktl_evictable may take a GPU-written image in: the policy's own shrink mark, not a literal. With the
     // pressure term off there is no such state, so the gate stays shut, as the build before this rule had it
-    g_psi_shrink = env <= 0 && cfg.psi == 1 && pressed && in.psi_some10 >= cfg.shrink;
+    // DM_VK_IMG_GPU_AVAIL_MB (live, default 0 = off): MemAvailable under that many MiB opens the gate as well (vktl_gpu_gate)
+    int ga = VKA_ENV("DM_VK_IMG_GPU_AVAIL_MB", 0), gate_was = g_psi_shrink;
+    uint64_t gpu_avail = ga > 0 ? (uint64_t)ga << 20 : 0;
+    g_psi_shrink = env <= 0 && vktl_gpu_gate(&cfg, pressed, in.psi_some10, in.mem_avail, gpu_avail);
+    if (g_psi_shrink != gate_was) {
+        static _Atomic int ngt;
+        if (atomic_fetch_add(&ngt, 1) < 32) VLOG("image cache: GPU-written images %s (MemAvailable %.0f MiB, DM_VK_IMG_GPU_AVAIL_MB %d, PSI some avg10 %.1f %%, %llu GPU-written evicted so far)",
+                                                 g_psi_shrink ? "may go after 120 unused frames" : "kept again", in.mem_avail / 1048576.0, ga, in.psi_some10 < 0 ? 0 : in.psi_some10, (unsigned long long)g_gpu_evicted);
+    }
     if (pressed != was) {
         static _Atomic int np;
         if (atomic_fetch_add(&np, 1) < 32) VLOG("image cache: memory pressure %.1f %% (some avg10): %s, limit %llu MiB, images %.0f MiB (working set %.0f MiB, MemAvailable %.0f MiB, reserve %.0f MiB)", in.psi_some10 < 0 ? 0 : in.psi_some10,
@@ -1885,7 +1894,8 @@ static void vka_tex_prune_locked(void) {
         if (budget_ns && vktl_budget_spent(budget_ns, k, prune_ns + (now_ns() - t_prune))) { cut = 1; break; }
         if (vktl_guard_ws(&cfg, pinned, total_bytes, (uint64_t)c[k].im->bytes, g_img_ws)) continue;
         uint64_t before = g_img_bytes + vka_imem_zbytes();
-        if (c[k].gpu) {   // (only under hard memory pressure: the image comes back empty, so say so)
+        if (c[k].gpu) {   // (only under hard memory pressure or low MemAvailable, vktl_gpu_gate: the image comes back empty, so say so)
+            g_gpu_evicted++;
             static _Atomic int ng;
             if (atomic_fetch_add(&ng, 1) < 8) VRED("image cache: GPU-written image serial %llu %ux%u format %#x evicted under memory pressure: it is made again empty when the game uses it",
                                                    (unsigned long long)c[k].im->serial, c[k].im->w, c[k].im->h, c[k].im->d.format);

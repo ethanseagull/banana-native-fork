@@ -223,6 +223,15 @@ int main(void) {
     CHECK(vktl_target(1536 * MIB, 0, &off, 0) == 1536 * MIB - 1536 * MIB / 16 && vktl_target(1536 * MIB, 0, &off, 1) == 1536 * MIB - 1536 * MIB / 16, "DM_VK_IMG_PSI=0 keeps the margin under pressure too: no policy, no margin change");
 
     // ---- candidates ----
+    { vktl_cfg gc = vktl_cfg_default();   // the gate GPU-written images go through (vktl_gpu_gate), with the Odin 2 OoT readings of 11-25
+        CHECK(vktl_gpu_gate(&gc, 1, 26.9, 1364 * MIB, 0), "pressed past the shrink mark: open");
+        CHECK(!vktl_gpu_gate(&gc, 0, 26.9, 1364 * MIB, 0), "not pressed: shut");
+        CHECK(!vktl_gpu_gate(&gc, 1, 12.8, 681 * MIB, 0), "under the shrink mark with the RAM gate off: shut (the kill)");
+        CHECK(vktl_gpu_gate(&gc, 0, 3.3, 681 * MIB, 1152 * MIB), "MemAvailable under DM_VK_IMG_GPU_AVAIL_MB: open without pressure");
+        CHECK(!vktl_gpu_gate(&gc, 0, 3.3, 1335 * MIB, 1152 * MIB), "MemAvailable over it: shut");
+        CHECK(!vktl_gpu_gate(&gc, 0, 3.3, 0, 1152 * MIB), "MemAvailable not known: shut");
+        gc.psi = 0;
+        CHECK(!vktl_gpu_gate(&gc, 1, 30.0, 681 * MIB, 0) && vktl_gpu_gate(&gc, 0, -1, 681 * MIB, 1152 * MIB), "DM_VK_IMG_PSI=0: only the RAM gate"); }
     CHECK(!vktl_evictable(100, 100, 0, 0, 0, 0, 0), "used this frame: kept");
     CHECK(!vktl_evictable(100, 99, 0, 0, 0, 0, 0), "used the previous frame: kept");
     CHECK(vktl_evictable(100, 98, 0, 0, 0, 0, 0), "two frames unused: a candidate");
