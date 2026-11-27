@@ -192,6 +192,46 @@ static uint64_t g_img_bytes;
 // Since start, for the diagnostics (`ctl stats`, the `image cache pressure` line): what the cache made and what it took back. An eviction a scene undoes by asking for the same
 // texture again is the cost the whole limit exists to weigh, so both sides are counted
 static uint64_t g_img_made_n, g_img_made_b, g_img_evict_n, g_img_evict_b;
+// The images made since the last ctl stats, by storage and shape (diagnostic, printed with the ctl stats: made_log): which images a scene makes again and again. One key is
+// one storage address with one shape and format, so a key made more than once is a texture made again (after an eviction, a pool slot rewritten or a view change)
+enum { MADE_N = 2048 };
+typedef struct { uint64_t mem, b; uint32_t w, h, ly, lv, fmt, fl, n; } made_ent;
+static made_ent g_made[MADE_N]; static int g_made_used, g_made_drop; static pthread_mutex_t g_made_mu = PTHREAD_MUTEX_INITIALIZER;
+static void made_note(uint64_t mem, uint32_t w, uint32_t h, uint32_t ly, uint32_t lv, uint32_t fmt, uint32_t fl, uint64_t bytes) {
+    uint64_t k = mem * 0x9E3779B97F4A7C15ull ^ ((uint64_t)w << 32 | h) ^ ((uint64_t)fmt << 16) ^ ly ^ ((uint64_t)lv << 8);
+    pthread_mutex_lock(&g_made_mu);
+    for (int i = 0; i < MADE_N; i++) {
+        made_ent *e = &g_made[(k + (uint64_t)i) & (MADE_N - 1)];
+        if (!e->n) {
+            if (g_made_used >= MADE_N * 3 / 4) { g_made_drop++; break; }
+            e->mem = mem; e->w = w; e->h = h; e->ly = ly; e->lv = lv; e->fmt = fmt; e->fl = fl; e->n = 1; e->b = bytes; g_made_used++; break;
+        }
+        if (e->mem == mem && e->w == w && e->h == h && e->ly == ly && e->lv == lv && e->fmt == fmt) { e->n++; e->b += bytes; break; }
+    }
+    pthread_mutex_unlock(&g_made_mu);
+}
+static void made_log(void) {
+    pthread_mutex_lock(&g_made_mu);
+    enum { TOPM = 12 }; made_ent top[TOPM]; int nt = 0;
+    uint64_t all_n = 0, all_b = 0, rep_k = 0, rep_n = 0, rep_b = 0;
+    for (int i = 0; i < MADE_N; i++) {
+        made_ent *e = &g_made[i];
+        if (!e->n) continue;
+        all_n += e->n; all_b += e->b;
+        if (e->n > 1) { rep_k++; rep_n += e->n; rep_b += e->b; }
+        int j = nt < TOPM ? nt++ : TOPM;
+        if (j == TOPM) { if (e->b <= top[TOPM - 1].b) continue; j = TOPM - 1; }
+        while (j > 0 && top[j - 1].b < e->b) { top[j] = top[j - 1]; j--; }
+        top[j] = *e;
+    }
+    VLOG("ctl: images made since the last stats: %llu (%.0f MiB) over %d storage+shape keys%s; made more than once: %llu keys, %llu images (%.0f MiB)",
+         (unsigned long long)all_n, all_b / 1048576.0, g_made_used, g_made_drop ? " (table full: some not counted)" : "", (unsigned long long)rep_k, (unsigned long long)rep_n, rep_b / 1048576.0);
+    for (int i = 0; i < nt; i++)
+        VLOG("ctl: made %d: %ux%u layers %u levels %u format %#x flags %#x storage %#llx: %u times, %.1f MiB", i + 1, top[i].w, top[i].h, top[i].ly, top[i].lv, top[i].fmt, top[i].fl,
+             (unsigned long long)top[i].mem, top[i].n, top[i].b / 1048576.0);
+    memset(g_made, 0, sizeof g_made); g_made_used = 0; g_made_drop = 0;
+    pthread_mutex_unlock(&g_made_mu);
+}
 static vksoft_set g_soft_hard; static uint64_t g_soft_n, g_soft_bytes, g_soft_made, g_soft_whole;   // (under g_tmu) soft textures ("Soft textures" below): live, the storage bytes left out, made, made whole
 static int g_zwant;   // (under g_tmu) img_create_ may make a zero-shared image: vka_tex_get's new image whose content is ST_ZERO ("Zero-shared images" below)
 
@@ -623,6 +663,7 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
                  im->w, im->h, im->layers, im->levels, d->format, d->flags, mr.size / 1048576.0, fresh ? "made for its create info" : "shared with images of the same create info");
     } else { im->bytes = mr.size; g_img_bytes += mr.size; vka_mem_grew(mr.size); }
     g_img_made_n++; g_img_made_b += im->bytes ? im->bytes : fresh ? mr.size : 0;   // (a zero-shared image's bytes are the shared allocation's: counted once, when it is made)
+    made_note((uint64_t)(uintptr_t)t->mem, im->w, im->h, im->layers, im->levels, d->format, d->flags, mr.size);
     if (mr.size >= (VkDeviceSize)(VKA_ENVF("DM_VK_BIGIMG_MB", 64.0) * 1048576.0)) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 32)   // large images, for memory walls
         VLOG("large image: texture serial %llu %ux%ux%u layers %u levels %u (base %u) samples %u format %#x target %d flags %#x: %.1f MiB of image memory (storage %.1f MiB at %p, pool flags %#x)",
              (unsigned long long)t->serial, im->w, im->h, im->depth, im->layers, im->levels, im->base, im->samples, t->d.format, t->d.target, t->d.flags, mr.size / 1048576.0,
@@ -1590,6 +1631,7 @@ void vka_tex_kind_log(void) {
              im->soft ? ", soft" : "", im->is_video ? ", video" : "");
     }
     pthread_mutex_unlock(&g_tmu);
+    made_log();
 }
 // The image of a soft texture made again from level 0 and uploaded whole from its storage, swapped in place (every serial and view that shares it follows; the texture IDs
 // that name it are written again); the old image goes after the submission being recorded, or once its holders let it go. Caller holds nvn_pool_use and g_tmu; 1 = whole
