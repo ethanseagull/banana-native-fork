@@ -301,6 +301,7 @@ static vka_img *g_lrz_prev;   // the depth image of the last pass that had one (
 enum { PARK_N = 256 };
 static struct { vka_img *im; uint64_t frame; } g_park[PARK_N];
 static int g_npark, g_park_ok; static uint64_t g_park_n, g_park_revived, g_park_expired;   // (under g_tmu)
+static uint64_t g_sup_n, g_sup_ev;   // DM_VK_IMG_SUPERSEDE: GPU-written images marked superseded, and evicted so (under g_tmu)
 static int park_frames(void) { int n = VKA_ENV("DM_VK_IMG_PARK", 0); return n > 0 ? n : 0; }
 static int park_add(vka_img *im) { if (g_npark >= PARK_N) return 0; g_park[g_npark].im = im; g_park[g_npark].frame = vka_frame(); g_npark++; g_park_n++; return 1; }
 static int park_del(vka_img *im) { for (int i = 0; i < g_npark; i++) if (g_park[i].im == im) { g_park[i] = g_park[--g_npark]; return 1; } return 0; }
@@ -1650,8 +1651,8 @@ void vka_tex_kind_log(void) {
              ik_name[img_kind(im)], ir_name[img_keep_reason(im, cur, done, ws_kept(cur, im->last_frame))], im->last_frame ? (long long)(cur - im->last_frame) : -1LL, im->holds, im->nsamp,
              im->soft ? ", soft" : "", im->is_video ? ", video" : "");
     }
-    VLOG("ctl: parked images (DM_VK_IMG_PARK %d frames): %d now, %llu parked, %llu taken again by a new texture object, %llu let go", park_frames(), g_npark,
-         (unsigned long long)g_park_n, (unsigned long long)g_park_revived, (unsigned long long)g_park_expired);
+    VLOG("ctl: parked images (DM_VK_IMG_PARK %d frames): %d now, %llu parked, %llu taken again by a new texture object, %llu let go; superseded GPU-written images (DM_VK_IMG_SUPERSEDE %d): %llu marked, %llu evicted", park_frames(), g_npark,
+         (unsigned long long)g_park_n, (unsigned long long)g_park_revived, (unsigned long long)g_park_expired, VKA_ENV("DM_VK_IMG_SUPERSEDE", 0), (unsigned long long)g_sup_n, (unsigned long long)g_sup_ev);
     pthread_mutex_unlock(&g_tmu);
     made_log();
 }
@@ -1947,8 +1948,9 @@ static void vka_tex_prune_locked(void) {
         if (pool_keep && im->pool_frame == cur_frame) continue;
         if (im->nkids) continue;   // (a level child's parent: its children see its image)
         if (vktl_skip_ws(&cfg, pinned, cur_frame, im->last_frame)) continue;
-        if (vktl_evictable(cur_frame, im->last_frame, im->holds, im->gpu_owned, im->is_video && video, im->last_fence && done_fence < im->last_fence, g_psi_shrink))
-            c[nc++] = (prune_ent){im, im->last_frame, im->gpu_owned != 0};
+        int gpu = im->gpu_owned && !(im->superseded && cur_frame - im->last_frame >= 30);   // (DM_VK_IMG_SUPERSEDE: a superseded one goes like an uploadable image)
+        if (vktl_evictable(cur_frame, im->last_frame, im->holds, gpu, im->is_video && video, im->last_fence && done_fence < im->last_fence, g_psi_shrink))
+            c[nc++] = (prune_ent){im, im->last_frame, gpu};
         else if (im->gpu_owned) { gpu_kept += im->bytes; ngpu_kept++; }
     }
     qsort(c, (size_t)nc, sizeof *c, prune_cmp);
@@ -1968,6 +1970,7 @@ static void vka_tex_prune_locked(void) {
             if (atomic_fetch_add(&ng, 1) < 8) VRED("image cache: GPU-written image serial %llu %ux%u format %#x evicted under memory pressure: it is made again empty when the game uses it",
                                                    (unsigned long long)c[k].im->serial, c[k].im->w, c[k].im->h, c[k].im->d.format);
         }
+        if (c[k].im->superseded) g_sup_ev++;
         img_evict_locked(c[k].im);
         uint64_t after = g_img_bytes + vka_imem_zbytes(), b = before > after ? before - after : 0;
         pruned++; bytes_freed += b; total_bytes = after; last_age = cur_frame - c[k].last;   // (skipped candidates break the array's order: not c[pruned - 1])
@@ -2095,6 +2098,14 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
             im->vmin = vmin;
             live_add(im);
             big_note(im, t);
+            // DM_VK_IMG_SUPERSEDE (live, default 0 = off): a texture of another size made over the storage of GPU-written images: they are superseded, their memory is the new
+            // one's now (Ocarina of Time draws a square target over one storage at a size that changes with the camera: 1020, 1036, 1105 ... 1600, each size an image that
+            // stayed as "GPU-written, kept"). The prune takes them like uploadable images once unused 30 frames, without the GPU-written gate
+            if (VKA_ENV("DM_VK_IMG_SUPERSEDE", 0) && im->mem) {
+                int lk2;
+                for (vka_img *o = live_first(im->mem, &lk2); o; o = live_next(o, im->mem, &lk2))
+                    if (o != im && o->gpu_owned && !o->superseded && !o->par && !o->holds && (o->d.width != t->d.width || o->d.height != t->d.height)) { o->superseded = 1; g_sup_n++; }
+            }
             // Its first content through the upload batch when cb is the replay's (vka_dev.c "Upload batches"): staging that retires on the batch's own completion
             VkCommandBuffer ucb = !ds_here(im, cb) && cb && cb == vka_rp_cb() && vka_up_on() ? vka_up_begin() : VK_NULL_HANDLE;
             img_first_use(im, t, ucb ? ucb : cb, mode);
