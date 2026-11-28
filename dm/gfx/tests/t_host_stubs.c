@@ -9,3 +9,5 @@ __attribute__((weak)) uint64_t dm_guest_unmapped(uintptr_t a, size_t n) { (void)
 __attribute__((weak)) void dm_vi_frame_queued(uint64_t frame) { (void)frame; }   // no layer frame history (hle_vi.c), told of each present
 __attribute__((weak)) int nxhost_fps_limit_get(void) { return 0; }   // no host frame limit (hle_fpslock.c)
 __attribute__((weak)) int dm_fps_hold60(void) { return 0; }   // no Hold 60 fps (hle_fpslock.c)
+#include <pthread.h>
+__attribute__((weak)) pthread_key_t g_key18;   // the thread slot keys (loader.c), named by hle.c's gate (plat_apple.h dm_slot_set): t_gl_imports links hle.c without the loader

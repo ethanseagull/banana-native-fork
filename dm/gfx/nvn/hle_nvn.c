@@ -1325,12 +1325,12 @@ static uint8_t *hostseg_take(const cmd_t *o, size_t n) {
 #define KEEP_CAP (256u << 20)
 #define KEEP_GRACE 3
 typedef struct { uint8_t *mem; size_t n; uintptr_t lo, hi; uint64_t dead; } keep_t;   // dead: the frame it was released in + 1 (0 = live)
-static keep_t *g_keep; static int g_nkeep, g_capkeep; static uint64_t g_keep_bytes;
+static keep_t *g_copy_keep; static int g_nkeep, g_capkeep; static uint64_t g_keep_bytes;   // (not g_keep: the gfx tests that include nvn_mtl.m and this file in one unit have one)
 static void keep_sweep(uint64_t f) {   // caller holds g_hostseg_mu
     int k = 0;
     for (int i = 0; i < g_nkeep; i++) {
-        if (g_keep[i].dead && f >= g_keep[i].dead + KEEP_GRACE) { free(g_keep[i].mem); g_keep_bytes -= g_keep[i].n; continue; }
-        g_keep[k++] = g_keep[i];
+        if (g_copy_keep[i].dead && f >= g_copy_keep[i].dead + KEEP_GRACE) { free(g_copy_keep[i].mem); g_keep_bytes -= g_copy_keep[i].n; continue; }
+        g_copy_keep[k++] = g_copy_keep[i];
     }
     g_nkeep = k;
 }
@@ -1346,9 +1346,9 @@ static uint8_t *keep_take(const uint8_t *rec, size_t rec_n, size_t n) {
     pthread_mutex_lock(&g_hostseg_mu);
     keep_sweep(f);
     if (g_keep_bytes + n <= KEEP_CAP && (m = malloc(n))) {
-        if (g_nkeep == g_capkeep) { g_capkeep = g_capkeep ? g_capkeep * 2 : 64; g_keep = realloc(g_keep, sizeof *g_keep * (size_t)g_capkeep); }
+        if (g_nkeep == g_capkeep) { g_capkeep = g_capkeep ? g_capkeep * 2 : 64; g_copy_keep = realloc(g_copy_keep, sizeof *g_copy_keep * (size_t)g_capkeep); }
         uintptr_t lo, hi; keep_origin(rec, rec_n, &lo, &hi);
-        g_keep[g_nkeep++] = (keep_t){ m, n, lo, hi, 0 }; g_keep_bytes += n;
+        g_copy_keep[g_nkeep++] = (keep_t){ m, n, lo, hi, 0 }; g_keep_bytes += n;
     }
     uint64_t live = g_keep_bytes; int nk = g_nkeep;
     pthread_mutex_unlock(&g_hostseg_mu);
@@ -1360,7 +1360,7 @@ static void hostseg_release(uintptr_t lo, uintptr_t hi) {
     uint64_t f = dm_nvn_frame_count();
     pthread_mutex_lock(&g_hostseg_mu);
     for (int i = 0; i < g_nhostseg; i++) if (g_hostseg[i].busy && g_hostseg[i].org_hi > lo && g_hostseg[i].org_lo < hi) g_hostseg[i].busy = 0;
-    for (int i = 0; i < g_nkeep; i++) if (!g_keep[i].dead && g_keep[i].hi > lo && g_keep[i].lo < hi) g_keep[i].dead = f + 1;
+    for (int i = 0; i < g_nkeep; i++) if (!g_copy_keep[i].dead && g_copy_keep[i].hi > lo && g_copy_keep[i].lo < hi) g_copy_keep[i].dead = f + 1;
     if (g_nkeep) keep_sweep(f);
     pthread_mutex_unlock(&g_hostseg_mu);
 }
