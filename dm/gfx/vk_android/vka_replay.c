@@ -106,7 +106,15 @@ static void map_region(uint32_t idx, const cap_regn *h, const uint8_t *bytes) {
     if (idx >= rp_nrg) { rp_rg = realloc(rp_rg, (idx + 1) * sizeof *rp_rg); memset(rp_rg + rp_nrg, 0, (idx + 1 - rp_nrg) * sizeof *rp_rg); rp_nrg = idx + 1; }
     uintptr_t pg = 4096, lo = (uintptr_t)h->old_lo & ~(pg - 1), hi = ((uintptr_t)h->old_lo + (uintptr_t)h->size + pg - 1) & ~(pg - 1);
     uint8_t *base = NULL;
-    if (lo) {
+    if (vka_init() && !V.placed && !V.fd_alias) {   // no placed maps (lavapipe in CI): the GPU sees only memory the driver mapped, so every region moves into a mapped allocation
+        size_t lead = (size_t)(h->old_lo & 0xffff), len = (size_t)h->size + lead + 0x30000;
+        uint8_t *m = vka_mem_mapped(len);
+        if (!m) RFAIL("cannot allocate mapped Vulkan memory for region %u (%llu bytes)", idx, (unsigned long long)h->size);
+        base = (uint8_t *)(((uintptr_t)m + 0xffff) & ~(uintptr_t)0xffff) + lead;
+        if (!rp_moved++) printf("nxreplay: no placed maps on this device: every region is moved into mapped Vulkan memory (GPU addresses the game keeps in pool memory do not follow)\n");
+        lo = 0;
+    }
+    if (lo && !base) {
         uint8_t *m = mmap((void *)lo, hi - lo, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
         if (m == (uint8_t *)lo) base = (uint8_t *)(uintptr_t)h->old_lo;
         else if (m != MAP_FAILED) munmap(m, hi - lo);

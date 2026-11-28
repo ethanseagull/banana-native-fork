@@ -230,6 +230,8 @@ static treg_seen *g_cap_treg0; static int g_cap_ntreg0; static samp_par *g_cap_s
 static char g_cap_where[96]; static const uint8_t *g_cap_where_base, *g_cap_orig;
 #define CAP_WHERE(base, ...) (snprintf(g_cap_where, sizeof g_cap_where, __VA_ARGS__), g_cap_where_base = (const uint8_t *)(base))
 
+int vcap_result(uint64_t *unmapped) { if (unmapped) *unmapped = g_cap_unmapped; return !g_cap_done ? 0 : g_cap_failed ? -1 : 1; }
+
 static int nvn_cap_enabled(void) {
     if (g_cap_frame >= 0) return (g_cap_frame > 0 || g_cap_at_s > 0) && !g_cap_done;
     g_cap_frame = 0;

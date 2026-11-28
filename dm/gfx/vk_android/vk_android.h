@@ -11,6 +11,9 @@ __attribute__((visibility("default"))) void nxhost_set_window(struct ANativeWind
 // texture→buffer copy, and presents it for frames frames (the colour goes round the hues every 6 s). Returns 0 when every step worked; the log lines start with "[vk] selftest".
 // Also run when NXHOST_VK_SELFTEST=<frames> is set at the first nxhost_set_window, on a thread of its own
 __attribute__((visibility("default"))) int nxhost_vk_selftest(struct ANativeWindow *w, int frames);
+// No game needed: two frames of synthetic records through the capture hooks (DM_NVN_CAPTURE), the second captured to path, for nxhost_replay to replay (vka_captest.c).
+// 0 = captured; the Linux host runs it with --vk-capture-test <path> (CI: .github/workflows/vk-replay.yml)
+__attribute__((visibility("default"))) int nxhost_vk_capture_test(const char *path);
 // The overlay's frame rate (vka_fps.c), for the launcher to draw over the game: out[0] game frames presented a second, out[1] images presented a second (with frame generation
 // on, the game's and the generated ones), out[2] the game's frame time in ms, out[3] frame generation (0 off, 1 generating, 2 on and not generating, -1 unavailable),
 // out[4] images per game frame, out[5] the GPU's busy time a game frame in ms, averaged over recent frames (-1: no GPU timestamps; only computed when n > 5).

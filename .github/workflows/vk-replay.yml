@@ -1,6 +1,8 @@
 # The Vulkan replay (dm/gfx/vk_android) on a software GPU, without a phone: the aarch64 Linux host (linux/) built natively on an arm64 runner and run against
 # Mesa's lavapipe (llvmpipe) with the Khronos validation layer (DM_VK_VALIDATE=1).
 #   selftest   nxhost --vk-selftest: the replay's own frames (clears, a textured draw, a dispatch, readbacks; vka_selftest.c), no game files
+#   capture    nxhost --vk-capture-test: two synthetic frames through the capture hooks (vka_captest.c), then nxhost --replay of the file: the replayed frame must
+#              match the captured one (vka_replay.c, the phone's nxreplay)
 # lavapipe has no VK_EXT_map_memory_placed (Mesa 25.2 on the runner): the replay takes the path of a driver without placed maps, as on some Mali phones.
 name: vk-replay
 
@@ -77,7 +79,24 @@ jobs:
           grep -oE "^VUID-[A-Za-z0-9_:-]+" logs/selftest-validate.log | sort | uniq -c | sort -rn | head -40
           a=$(verdict logs/selftest.log $rc); b=$(verdict logs/selftest-validate.log $rv)
           echo "selftest: exit $rc, $a; with validation: exit $rv, $b"
+          # the only validation messages allowed: the two of the deliberate unadvertised placed-map probe (vka_dev.c vka_placed_probe_n)
+          other=$(grep -oE "^VUID-[A-Za-z0-9_:-]+" logs/selftest-validate.log | grep -vxE "VUID-VkMemoryMapInfoKHR-(pNext-pNext|flags-zerobitmask)" | sort -u || true)
+          [ -z "$other" ] || { echo "::error::validation messages: $other"; exit 1; }
           [ "${a%% *}" = pass ] && [ "${b%% *}" = pass ]
+      - name: Capture two synthetic frames, replay the second
+        run: |
+          mkdir -p logs cap; export LD_LIBRARY_PATH="$PWD/sdl3/out/lib" NX_HEADLESS=1 DM_VK_FD_ALIAS=0
+          g() { timeout 600 gdb -q -batch -return-child-result -ex 'handle SIGSEGV stop' -ex run -ex 'bt 30' --args ./build/nxhost_"$GAME" "$@"; }
+          set +e
+          g --vk-capture-test "$PWD/cap/synthetic.nvncap" > logs/capture.log 2>&1; rc=$?
+          echo "=== capture (exit $rc)"; grep -vE "^\[(New|Thread) " logs/capture.log | tail -40
+          [ $rc = 0 ] || exit 1
+          DM_VK_VALIDATE=1 g --replay "$PWD/cap/synthetic.nvncap" --warm 2 > logs/replay.log 2>&1; rr=$?
+          set -e
+          echo "=== replay (exit $rr)"; grep -vE "^(VUID|Validation|    )" logs/replay.log | grep -vE "^\[(New|Thread) " | tail -40
+          echo "=== validation messages by VUID"; grep -oE "^VUID-[A-Za-z0-9_:-]+" logs/replay.log | sort | uniq -c | sort -rn | head -20
+          cp cap/*.png logs/ 2>/dev/null || true
+          exit $rr
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
