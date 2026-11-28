@@ -46,6 +46,7 @@ int dm_guest_as_contains(uintptr_t a) { uintptr_t b = (uintptr_t)g_as; return g_
 __attribute__((weak)) void dm_gfx_guest_region(void *base, size_t size, const char *name) { (void)base; (void)size; (void)name; }
 __attribute__((weak)) void dm_gfx_guest_open(void *lo, size_t n) { (void)lo; (void)n; }
 __attribute__((weak)) int dm_gfx_guest_release(uintptr_t lo, uintptr_t hi) { (void)lo; (void)hi; return 0; }
+__attribute__((weak)) int dm_gfx_guest_busy(uintptr_t lo, uintptr_t hi) { (void)lo; (void)hi; return 0; }   // pool memory placed over [lo, hi) (vka_mem.c)
 static void *alias_windows_thread(void *arg);
 static void *regions_thread(void *arg);
 static void mem_init_once(void) {
@@ -639,6 +640,9 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         if (mprotect((void *)lo, hi - lo, PROT_READ | PROT_WRITE)) die("MapMemory mprotect errno=%d", errno);
         dm_guest_write_prepare((void *)lo, hi - lo);
         memcpy((void *)dst, (void *)src, size);   // move semantics: the source region is not accessed while mapped (Horizon makes it inaccessible)
+        // ... so its whole pages go back to the kernel (guest_drop_pages: they read zero): UnmapMemory copies the contents back over the whole range before the source is
+        // used again. Kept, every thread's stack cost its RAM twice while the thread lived, once on the heap and once in the stack region. Not over pool memory the GPU uses
+        if (!dm_gfx_guest_busy((uintptr_t)src, (uintptr_t)(src + size))) guest_drop_pages(src, size);
         map_add(dst, size, src, 0x0B /*MappedMemory*/);
         pthread_mutex_unlock(&g_map_lock);
         { static _Atomic int nl; if (g_flag.svc || atomic_fetch_add(&nl, 1) < 256) LOG("MapMemory %#llx <- %#llx +%#llx", dst, src, size); }
