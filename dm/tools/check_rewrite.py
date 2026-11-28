@@ -4,15 +4,12 @@ Usage: check_rewrite.py <output dir> <module name> [--strict]   (the folder and 
 
 Why: v0.3.44 shipped a rewrite whose CSEL stubs read tpidrro_el0, which Linux keeps at 0 for arm64 tasks, and every game crashed at boot (#481). The rewriter's own tests
 emulate single stubs; nothing looked at the whole output. This reads <name>.patched.bin back as the loader lays it out (loader.c map_image) and disassembles:
-  · the text's code ranges (nso_code.data_blocks left out, as patch_nso.py leaves them alone) and every patch area (front, back);
-  · <name>.gates.tsv.
+  · the text's code ranges (nso_code.data_blocks left out, as patch_nso.py leaves them alone) and every patch area (front, back).
 Errors (the code crashes or corrupts state when it runs):
   · text: an instruction naming x18/w18, mrs/msr tpidr_el0 or tpidrro_el0, svc, or a cntpct_el0/cntvct_el0 read: a site the rewriter missed;
   · patch area, --target android: mrs tpidrro_el0 (0 on Linux); msr tpidr_el0 (Bionic's thread pointer); an instruction naming x18/w18 (the platform register);
   · patch area, either target: svc.
 Warnings (wrong but not fatal, or not proven):
-  · gates.tsv: a cntpct/cntvct gate whose register is x18. The host writes regs[18], but _dm_gate never reloads x18 and nothing writes the K18 slot (hle.c gate_dispatch,
-    entry.S), so the guest's x18 keeps its old value;
   · the text's data blocks could not be found (no MOD0 or unwind table): the whole text was checked as code.
 Info: words in the code ranges that Capstone does not decode (padding, literal pools). They are counted, not judged.
 pack_android.py runs this after each rewrite (rewrite_check). It logs findings and fails the pack on an error only when DM_REWRITE_CHECK=strict."""
@@ -144,14 +141,8 @@ def check(out_dir, name):
         else:
             ins, _ = scan(blob[fo:fo + n], io, md)
             judge(where, android, ins, findings); patch_bytes += n
-    gates = p('gates.tsv')
-    if os.path.exists(gates):
-        with open(gates, encoding='utf-8') as f:
-            for line in f:
-                cols = line.rstrip('\n').split('\t')
-                if len(cols) >= 4 and cols[1] in ('cntpct', 'cntvct') and cols[2] == '18':
-                    findings.append(Finding('warning', 'gates', int(cols[3], 16),
-                                            f'mrs x18, {cols[1]}_el0 through the host gate: the host does not write the guest\'s x18 slot (K18), so x18 keeps its old value'))
+    # A cntpct/cntvct gate whose register is x18 needs no check: _dm_gate does not reload x18 (entry.S), and the host writes the counter to the guest's x18 slot K18 instead
+    # (hle.c gate_dispatch)
     findings.sort(key=lambda f: (f.severity != 'error', f.where, f.offset))
     return Report(name, 'android' if android else 'apple', findings, undecoded, code_bytes, patch_bytes)
 

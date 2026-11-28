@@ -596,7 +596,11 @@ static void input_release(void) {   // what is held when the app leaves the scre
     touch_release_all();
     pthread_mutex_unlock(&g_mu);
 }
+// The pipeline cache saved now (vka_pso.c): a process in the background, or one the system is short of memory for, may be killed without another call. Weak: units linked
+// without the Vulkan replay (the unit tests) have none
+__attribute__((weak)) void vka_pso_save_soon(void);
 void nxhost_lifecycle(int ev) {
+    if ((ev == 1 || ev == 6) && vka_pso_save_soon) vka_pso_save_soon();   // onStop, onTrimMemory: not under g_lc_mu (it only signals the saver thread)
     pthread_mutex_lock(&g_lc_mu);
     switch (ev) {
     case 0: g_resumed = 0; input_release(); if (!g_susp) dm_focus_set(2); dm_haptics_suspend(DM_HAPTICS_INACTIVE, 1); break;   // onPause
@@ -605,6 +609,7 @@ void nxhost_lifecycle(int ev) {
     case 3: g_resumed = 1; dm_haptics_suspend(DM_HAPTICS_INACTIVE, 0); if (!g_susp) dm_focus_set(1); break;                     // onResume
     case 4: if (!g_pause) { g_pause = 1; input_release(); suspend_apply("paused"); } break;                                   // Pause (the in-game panel, or the return)
     case 5: if (g_pause) { g_pause = 0; suspend_apply("continued"); } break;                                                    // the tap that continues
+    case 6: break;                                                                                                              // onTrimMemory: the save above
     default: LOG("[RED] nxhost_lifecycle: unknown event %d", ev);
     }
     pthread_mutex_unlock(&g_lc_mu);

@@ -101,6 +101,10 @@ ondevice/java/dev/nxnative/android/PackService.java	going on after Android ended
 ondevice/java/dev/nxnative/android/PackService.java	pausing: timeout: Android's daily limit for background work (6 h of dataSync) is reached; 
 ondevice/java/dev/nxnative/android/PackService.java	pausing: refused: Android did not let the job start in the background (
 ondevice/java/dev/nxnative/android/PackService.java	pause asked (from 
+ondevice/java/dev/nxnative/android/PackService.java	pausing: memory: less than 
+ondevice/java/dev/nxnative/android/PackService.java	 MB above the low-memory killer's line; 
+ondevice/java/dev/nxnative/android/PackService.java	going on after the memory pause: 
+ondevice/java/dev/nxnative/android/PackService.java	 MB free (killer's line 
 ondevice/java/dev/nxnative/android/PackService.java	pausing: game: a game started (from 
 ondevice/java/dev/nxnative/android/PackService.java	pausing: game: a game is running; 
 ondevice/java/dev/nxnative/android/PackService.java	pausing: game: a game is running (
@@ -285,3 +289,6 @@ main/java/dev/nxnative/android/PackUi.java	# the game and the profile inputs thi
 ondevice/java/dev/nxnative/android/Ondevice.java	 moved in, no check
 ondevice/java/dev/nxnative/android/Ondevice.java	; the sampled check decides)
 main/java/dev/nxnative/android/SelftestActivity.java	DM_VK_DRIVER=
+main/java/dev/nxnative/android/Updater.java	 is too large
+main/java/dev/nxnative/android/Updater.java	 does not list 
+main/java/dev/nxnative/android/Updater.java	 (no digest, no 

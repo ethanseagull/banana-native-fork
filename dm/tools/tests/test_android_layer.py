@@ -424,6 +424,18 @@ class Pending(unittest.TestCase):
         self.assertEqual(self.java('procs', 8, 1, 1000), '3'); self.assertEqual(self.java('procs', 6, 1, 150), '3'); self.assertEqual(self.java('procs', 6, 0, 149), '2')
         self.assertEqual(self.java('procs', 12, 0, 1000), '3'); self.assertEqual(self.java('procs', 8, 2, 1000), '3'); self.assertEqual(self.java('procs', 4, 1, 1000), '1')
 
+    def test_memory_gate(self):   # near the low-memory killer's line (availMem - threshold) a build or a Prepare step takes one worker, then waits (#438, #627)
+        m = 1 << 20
+        self.assertEqual(self.java('mem', 4096 * m, 300 * m, 'false', 3), '- 3')       # plenty: no pause, every worker
+        self.assertEqual(self.java('mem', 1700 * m, 300 * m, 'false', 3), '- 1')       # 1.4 GB above the line: one worker
+        self.assertEqual(self.java('mem', 700 * m, 300 * m, 'false', 3), 'memory low 1')   # 400 MB above it: waits
+        self.assertEqual(self.java('mem', 4096 * m, 300 * m, 'true', 2), 'memory low 2')   # the system says it is low: waits
+        self.assertEqual(self.java('mem', 0, 300 * m, 'true', 2), '- 2')               # not known: never a reason
+        svc = (REPO / 'android/app/src/ondevice/java/dev/nxnative/android/PackService.java').read_text(encoding='utf-8')
+        self.assertIn('if (!waitForMemory(j)) break;', svc)
+        watch = (REPO / 'android/app/src/main/java/dev/nxnative/android/LayerWatch.java').read_text(encoding='utf-8')
+        self.assertIn('String mem = memPause(c);', watch)
+
     def test_tidy_removes_unfinished_library(self):
         d = Path(tempfile.mkdtemp(prefix='layertmp_'))
         try:

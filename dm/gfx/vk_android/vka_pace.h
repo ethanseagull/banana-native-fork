@@ -82,4 +82,14 @@ static inline int vkpace_span_pct(int set, int any_floor, int floor_on, int floo
     int p = set >= 0 ? set : (any_floor ? floor_on : floor_adpf) ? 100 : 0;
     return p <= 0 ? 0 : p > 100 ? 100 : p;
 }
+// The GPU clock floor under thermal pressure (vka_dev.c floor_top; Forgejo #683: the clock held at its highest heats the phone until the system throttles everything).
+// headroom: AThermal_getThermalHeadroom's forecast (1.0 = the severe limit, where the system throttles; NaN = none known). from: the headroom where the floor starts to
+// give way (DM_VK_GPU_FLOOR_THERMAL; 0 or >= 1: never). Up to from the floor is top; from there it falls linearly to 0 (the driver's governor) at 1.0 and stays there above
+static inline int vkpace_floor_thermal(int top, float headroom, float from) {
+    if (top <= 0) return 0;
+    if (!(from > 0 && from < 1) || !(headroom > from)) return top;   // off, NaN, or cool enough
+    if (headroom >= 1.0f) return 0;
+    int s = (int)(top * ((1.0 - headroom) / (1.0 - from)) + 0.5);
+    return s < 0 ? 0 : s > top ? top : s;
+}
 #endif

@@ -395,6 +395,7 @@ DM_RESOURCE_SHADERS	internal	Diagnostics			text			both						Mac or iOS only
 DM_RESOURCE_TITLE	developer	Game			text			both							
 DM_RESOURCE_VERSION	developer	Game			text			both							
 DM_RES_CHECK	developer	Diagnostics			text			both							
+DM_REWRITE_CHECK	developer	Game			text			both							
 DM_REWRITE_J	developer	Game			text			both							
 DM_ROMFS	internal	Diagnostics			text			both						Mac or iOS only	
 DM_ROMFS_OVERLAY	developer	Diagnostics			text			both							
@@ -562,6 +563,7 @@ DM_VK_GPU_FLOOR_KGSL	developer	Graphics			text			both
 DM_VK_GPU_FLOOR_LO	developer	Graphics			text			both							
 DM_VK_GPU_FLOOR_LOG	developer	Diagnostics			text			both							
 DM_VK_GPU_FLOOR_PERIOD	developer	Graphics			text			both							
+DM_VK_GPU_FLOOR_THERMAL	developer	Graphics			text			both							
 DM_VK_GSR2_BOXMOTW	developer	Diagnostics			text			both							
 DM_VK_GSR2_BSMOV	developer	Diagnostics			text			both							
 DM_VK_GSR2_CLARITY	developer	Graphics			text			both							

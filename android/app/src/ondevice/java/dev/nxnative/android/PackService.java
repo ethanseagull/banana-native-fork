@@ -329,7 +329,12 @@ public final class PackService extends Service {
         }
     }
 
-    private String readings() { return PackPolicy.readings(batteryPct, charging, thermal, headroom()); }
+    private String readings() {
+        android.app.ActivityManager.MemoryInfo m = LayerWatch.memory(this);
+        return PackPolicy.readings(batteryPct, charging, thermal, headroom()) + (m == null ? "" : ", memory " + (m.availMem >> 20) + " MB free (killer's line " + (m.threshold >> 20) + " MB)");
+    }
+
+    private static int memProcs(int workers, android.app.ActivityManager.MemoryInfo m) { return m == null ? workers : LayerGuard.memProcs(workers, m.availMem, m.threshold); }
 
     /** The automatic pause (PackPolicy): below 20 % on battery. Heat does not pause: a step started hot uses one worker */
     private void policy() {
@@ -397,6 +402,7 @@ public final class PackService extends Service {
             while ((i = j.next()) >= 0) {
                 if (!waitWhileAuto(j)) break;
                 if (!waitForLayer(j, Job.STEPS[i])) break;
+                if (!waitForMemory(j)) break;
                 if ("game".equals(PackPolicy.reason(batteryPct, charging, thermal, autoReason, heatOverride, Ondevice.gameRunning(this)))) {
                     stepLog(j, "pausing: game: a game is running; " + readings());
                     stopReason = "game";
@@ -486,6 +492,29 @@ public final class PackService extends Service {
         stopForeground(STOP_FOREGROUND_DETACH);
         if (j != null) nm.notify(NOTE, note(j));
         stopSelf();
+    }
+
+    /**
+     * Waits before a step while the phone is near the low-memory killer's line (LayerGuard.memPause, read every 30 s): a step takes 1-1.5 GB with its workers, and lmkd then
+     * kills the packer in the step (counted against MAX_STARTS) or the game beside it. The job shows paused for memory and goes on by itself; false when the job is to stop
+     */
+    private boolean waitForMemory(Job j) throws InterruptedException {
+        String m = LayerWatch.memPause(this);
+        if (m == null) return stopReason == null;
+        stepLog(j, "pausing: memory: less than " + (LayerGuard.MEM_PAUSE >> 20) + " MB above the low-memory killer's line; " + readings());
+        if (wake.isHeld()) wake.release();
+        j.state("paused", "memory", null);
+        j.reasonDetail(readings(), false);
+        save(j, true);
+        synchronized (lock) {
+            while (stopReason == null && LayerWatch.memPause(this) != null) lock.wait(30_000);
+        }
+        if (stopReason != null) return false;
+        stepLog(j, "going on after the memory pause: " + readings());
+        wake.acquire(7 * 3600_000L);
+        j.state("running", null, null);
+        save(j, true);
+        return true;
     }
 
     /** Waits while the policy pauses the job; false when the job is to stop */
@@ -656,7 +685,8 @@ public final class PackService extends Service {
             for (ShaderResults.Failed f : again) b.append("[retry] translating again, it failed before: ").append(f).append('\n');
             if (b.length() > 0) Files.write(log.toPath(), b.toString().getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
         }
-        int workers = PackPolicy.workers(Runtime.getRuntime().availableProcessors() - 2, thermal);   // heat: one worker, never a pause (PackPolicy)
+        android.app.ActivityManager.MemoryInfo mem = LayerWatch.memory(this);   // short of memory: one worker (LayerGuard.memProcs), as for heat
+        int workers = memProcs(PackPolicy.workers(Runtime.getRuntime().availableProcessors() - 2, thermal), mem);   // heat: one worker, never a pause (PackPolicy)
         PackEngine.setenv("DM_GAME", j.titleId());
         PackEngine.setenv("DM_REWRITE_J", "1");
         PackEngine.setenv("NX_PACK_JOBS", String.valueOf(workers));
@@ -701,7 +731,7 @@ public final class PackService extends Service {
         PackEngine.setenv("DMSH_VK_XLATE_J", "2");       // two translator calls at once: more threads of one process add little on the phone (android/ONDEVICE.md, The translator on the phone); the env file below can change it
         // worker interpreters (sub-interpreters of this process, each with its own GIL: the Python half no longer runs on one core), one a big or mid core, at most 4
         // (CpuCores; android/SHADERS.md#build); the library is the same for any count. J above is then the threads of all the workers together
-        PackEngine.setenv("DMSH_VK_PROCS", String.valueOf(PackPolicy.workers(CpuCores.shaderWorkers(), thermal)));
+        PackEngine.setenv("DMSH_VK_PROCS", String.valueOf(memProcs(PackPolicy.workers(CpuCores.shaderWorkers(), thermal), mem)));
         // Tests: ondevice/env.txt, KEY=VALUE lines, overrides any of the above for the tools (e.g. DMSH_VK_XLATE_J=6 to compare the translator's threads)
         File envFile = new File(od, "env.txt");
         if (envFile.isFile()) for (String l : Files.readAllLines(envFile.toPath(), StandardCharsets.UTF_8)) {

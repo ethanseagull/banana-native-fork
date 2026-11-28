@@ -118,6 +118,9 @@ uint64_t gate_dispatch(uint64_t ret_addr, uint64_t *regs) {
                 guest_clock_read_wait();
                 uint64_t t = guest_ticks();    // the system counter (19.2 / 31.25 MHz); original instruction mrs xN, cntpct_el0, arg = N
                 regs[g->arg] = t;
+                // The guest's x18 lives in its thread slot K18 (patch_nso.py), not in the register: _dm_gate never reloads x18 (entry.S), so for mrs x18, cntpct_el0 the value
+                // goes to the slot, where the rewritten code reads x18 from
+                if (g->arg == 18) dm_slot_set(18, (void *)(uintptr_t)t);
                 return t;
             }
             case G_OBS: if (g_obs_fn[g->arg & 0xff]) g_obs_fn[g->arg & 0xff](regs, g->arg >> 8); return 0;   // dm_gate writes x0–x29 back: the original values, unless the callback changed one (OBS_STDALLOC_INIT)

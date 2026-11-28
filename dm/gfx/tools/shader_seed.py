@@ -117,7 +117,12 @@ def write_request(req, key, ctl, code, when):
     req = Path(req); tmp_c, tmp_l = req / f'{key}.code.tmp', req / f'{key}.ctl.tmp'
     try:
         tmp_c.write_bytes(code); os.replace(tmp_c, req / f'{key}.code')
-        tmp_l.write_bytes(ctl); os.utime(tmp_l, (when, when)); os.replace(tmp_l, req / f'{key}.ctl')
+        tmp_l.write_bytes(ctl)
+        # The time orders the build (shader_layer.read_requests). exFAT / FAT storage through Android's FUSE (an SD card, a USB drive) refuses utime with EPERM (issue #360):
+        # the request is then still whole, with the time it was written, and requests are written in their order anyway
+        try: os.utime(tmp_l, (when, when))
+        except OSError: pass
+        os.replace(tmp_l, req / f'{key}.ctl')
     finally:
         for t in (tmp_c, tmp_l): t.unlink(missing_ok=True)
 

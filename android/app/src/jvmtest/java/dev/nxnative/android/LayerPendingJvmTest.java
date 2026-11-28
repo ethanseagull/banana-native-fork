@@ -49,6 +49,7 @@ public final class LayerPendingJvmTest {
             case "label2": System.out.println("label2 " + LayerStatus.label(Integer.parseInt(a[1]), a[2].equals("-") ? null : a[2], Boolean.parseBoolean(a[3]), Boolean.parseBoolean(a[4]), Integer.parseInt(a[5]), a[6].equals("-") ? null : a[6])); break;
             case "building-own": { LayerPending.selfPackage = a[3]; LayerPending.alive = pid -> a[4].equals("alive"); System.out.println("building-own " + LayerPending.building(new File(a[1]), Long.parseLong(a[2]))); break; }
             case "clear-stale": { LayerPending.selfPackage = a[3]; LayerPending.alive = pid -> a[4].equals("alive"); System.out.println("clear-stale " + LayerPending.clearStale(new File(a[1]), Long.parseLong(a[2]))); break; }
+            case "mem": { String r = LayerGuard.memPause(Long.parseLong(a[1]), Long.parseLong(a[2]), Boolean.parseBoolean(a[3])); System.out.println("mem " + (r == null ? "-" : r) + " " + LayerGuard.memProcs(Integer.parseInt(a[4]), Long.parseLong(a[1]), Long.parseLong(a[2]))); break; }
             case "procs": System.out.println("procs " + LayerGuard.procs(Integer.parseInt(a[1]), Integer.parseInt(a[2]), Integer.parseInt(a[3]), a.length > 4 ? Float.parseFloat(a[4]) : Float.NaN)); break;
             default: throw new IllegalArgumentException(a[0]);
         }

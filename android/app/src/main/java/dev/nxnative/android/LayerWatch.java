@@ -110,7 +110,7 @@ final class LayerWatch {
         seedAsked = true;
         try {
             ctx.startService(new Intent().setComponent(new ComponentName(ctx, SERVICE)).putExtra(LayerPending.EXTRA_GAME, titleId).putExtra(LayerPending.EXTRA_ROOT, root.getPath())
-                    .putExtra(EXTRA_MAX_BYTES, quota).putExtra(EXTRA_PROCS, LayerGuard.procs(Runtime.getRuntime().availableProcessors(), thermal(ctx), LayerGuard.MANY_PENDING, headroom(ctx)))
+                    .putExtra(EXTRA_MAX_BYTES, quota).putExtra(EXTRA_PROCS, procs(ctx, LayerGuard.MANY_PENDING))
                     .putExtra(EXTRA_WARM_OK, true).putExtra(EXTRA_SEED_DUMP, dump).putExtra(EXTRA_SEED_VERSION, gameVersion));
             lastStart = android.os.SystemClock.elapsedRealtime();   // (the clock tick() compares it with: the wall clock here kept every later run from ever being due)
         } catch (RuntimeException e) {
@@ -161,11 +161,37 @@ final class LayerWatch {
         try { return lastHeadroom = pm.getThermalHeadroom(10); } catch (RuntimeException e) { return lastHeadroom = Float.NaN; }
     }
 
-    /** The build's pace now (LayerGuard.pace: heat, battery under 15 % and not charging; pending requests and the game's age let a warm phone build with one worker) */
+    /** The phone's memory now: availMem, threshold (the low-memory killer's line) and lowMemory; null when it cannot be read */
+    static android.app.ActivityManager.MemoryInfo memory(Context c) {
+        android.app.ActivityManager am = c.getSystemService(android.app.ActivityManager.class);
+        if (am == null) return null;
+        android.app.ActivityManager.MemoryInfo m = new android.app.ActivityManager.MemoryInfo();
+        try { am.getMemoryInfo(m); } catch (RuntimeException e) { return null; }
+        return m;
+    }
+
+    /** Why a build or a Prepare step waits for memory now (LayerGuard.memPause), null when it may run or memory cannot be read */
+    static String memPause(Context c) {
+        android.app.ActivityManager.MemoryInfo m = memory(c);
+        return m == null ? null : LayerGuard.memPause(m.availMem, m.threshold, m.lowMemory);
+    }
+
+    /** The packer's workers for a build now: LayerGuard.procs by cores and heat, then one when memory is short (LayerGuard.memProcs) */
+    static int procs(Context c, int pending) {
+        int p = LayerGuard.procs(Runtime.getRuntime().availableProcessors(), thermal(c), pending, headroom(c));
+        android.app.ActivityManager.MemoryInfo m = memory(c);
+        return m == null ? p : LayerGuard.memProcs(p, m.availMem, m.threshold);
+    }
+
+    /** The build's pace now (LayerGuard.pace: heat, battery under 15 % and not charging; pending requests and the game's age let a warm phone build with one worker), then memory: a
+     *  phone near the low-memory killer's line waits (LayerGuard.memPause), so the packer does not push the game over it */
     static LayerGuard.Pace pace(Context c, int pending, long uptimeMs) {
         android.os.BatteryManager bm = c.getSystemService(android.os.BatteryManager.class);
         int pct = bm == null ? -1 : bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);   // (Integer.MIN_VALUE when unknown)
-        return LayerGuard.pace(thermal(c), headroom(c), pct, bm != null && bm.isCharging(), pending, uptimeMs);
+        LayerGuard.Pace p = LayerGuard.pace(thermal(c), headroom(c), pct, bm != null && bm.isCharging(), pending, uptimeMs);
+        if (p.pause != null) return p;
+        String mem = memPause(c);
+        return mem != null ? new LayerGuard.Pace(mem, p.note) : p;
     }
 
     /** Why a build waits now when the watcher allows a warm phone (warmOk) or not (LayerService's own look: the watcher decided), null when it may run */
@@ -224,7 +250,7 @@ final class LayerWatch {
             if (lastStart != 0 && s <= lastSettled) emptyRuns++; else emptyRuns = 0;   // the last run settled none
             lastStart = now; lastSettled = s;
             if (emptyRuns < MAX_EMPTY_RUNS) {
-                int procs = LayerGuard.procs(Runtime.getRuntime().availableProcessors(), thermal(ctx), n, headroom(ctx));
+                int procs = procs(ctx, n);
                 try {
                     ctx.startService(new Intent().setComponent(new ComponentName(ctx, SERVICE)).putExtra(LayerPending.EXTRA_GAME, titleId).putExtra(LayerPending.EXTRA_ROOT, root.getPath())
                             .putExtra(EXTRA_MAX_BYTES, quota).putExtra(EXTRA_PROCS, procs).putExtra(EXTRA_WARM_OK, nNote != null)

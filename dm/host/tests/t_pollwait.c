@@ -90,6 +90,10 @@ int main(void) {
     uint64_t r[32] = {0}; svc_thread(0x45, r); assert(r[0] == 0); uint32_t ev_w = (uint32_t)r[1], ev_r = (uint32_t)r[2];
     poll_run(30, 1, ev_r);
     puts("PASS: the same with WaitSynchronization");
+    poll_run(0, 1, ev_r);
+    puts("PASS: WaitSynchronization(0) between yields backs off at 2 ms, not before");
+    poll_run(0, 0, 0);
+    puts("PASS: zero-timeout condition variable waits back off at 2 ms, not before");
 
     uint64_t b0 = backoffs();
     atomic_fetch_add(&poll_clock, 20000); poll_step(500, 0, 0);

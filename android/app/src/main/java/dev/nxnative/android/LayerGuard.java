@@ -139,6 +139,28 @@ final class LayerGuard {
         return new Pace(null, null);
     }
 
+    /** Memory left above the low-memory killer's line (ActivityManager.MemoryInfo availMem - threshold) under which a build or a Prepare step runs with one worker */
+    static final long MEM_ONE_WORKER = 1536L << 20;
+    /** ... and under which it waits until memory comes back: a game killed by lmkd (Forgejo #438, #698, #627) costs the player more than a shader built a minute later */
+    static final long MEM_PAUSE = 512L << 20;
+    /** The note of a memory pause (LayerStatus shows it as the reason) */
+    static final String MEM_LOW = "memory low";
+
+    /**
+     * Why a build or a Prepare step waits for memory, null when it may run. avail, threshold: ActivityManager.MemoryInfo's availMem and threshold (avail 0 or less: not known,
+     * never a reason); low: its lowMemory (the system already at its kill line). Under {@link #MEM_PAUSE} above the line the packer, which takes 1-1.5 GB with its workers, waits
+     */
+    static String memPause(long avail, long threshold, boolean low) {
+        if (avail <= 0) return null;
+        return low || avail - Math.max(0, threshold) < MEM_PAUSE ? MEM_LOW : null;
+    }
+
+    /** The workers by memory: procs, or one when less than {@link #MEM_ONE_WORKER} is left above the killer's line (avail 0 or less: not known, procs) */
+    static int memProcs(int procs, long avail, long threshold) {
+        if (avail <= 0) return procs;
+        return avail - Math.max(0, threshold) < MEM_ONE_WORKER ? 1 : procs;
+    }
+
     /** Why the build waits with no game in front (uptime unknown): only a low battery. null when it may run (a warm or severe phone runs with one worker) */
     static String pauseReason(int thermal, int battery, boolean charging) { return pace(thermal, Float.NaN, battery, charging, 0, Long.MAX_VALUE).pause; }
 

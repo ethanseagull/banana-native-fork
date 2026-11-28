@@ -55,6 +55,13 @@ int main(void) {
     CHECK(vkpace_span_pct(-1, 0, 1, 1) == 100, "the session is the floor: the span");
     CHECK(vkpace_span_pct(-1, 1, 1, 0) == 100 && vkpace_span_pct(-1, 1, 1, 1) == 100, "DM_VK_ADPF_SPAN_ANY=1: the span with any floor");
     CHECK(vkpace_span_pct(-1, 1, 0, 0) == 0 && vkpace_span_pct(-1, 0, 0, 0) == 0, "no floor (DM_VK_GPU_FLOOR=0): the old reports either way");
+
+    // the floor under thermal pressure: top while cool or unknown, linear from the threshold down to 0 at the severe limit (1.0), 0 beyond; off with the threshold 0 or >= 1
+    CHECK(vkpace_floor_thermal(100, NAN, 0.75f) == 100 && vkpace_floor_thermal(100, 0.2f, 0.75f) == 100 && vkpace_floor_thermal(100, 0.75f, 0.75f) == 100, "cool or unknown: top");
+    CHECK(vkpace_floor_thermal(100, 0.875f, 0.75f) == 50 && vkpace_floor_thermal(80, 0.8f, 0.75f) == 64, "linear between the threshold and 1.0");
+    CHECK(vkpace_floor_thermal(100, 1.0f, 0.75f) == 0 && vkpace_floor_thermal(100, 1.7f, 0.75f) == 0 && vkpace_floor_thermal(100, INFINITY, 0.75f) == 0, "at or over the severe limit: the governor");
+    CHECK(vkpace_floor_thermal(100, 1.2f, 0) == 100 && vkpace_floor_thermal(100, 1.2f, 1) == 100 && vkpace_floor_thermal(100, 1.2f, NAN) == 100, "threshold off: the fixed floor");
+    CHECK(vkpace_floor_thermal(0, 0.1f, 0.75f) == 0 && vkpace_floor_thermal(-5, 0.9f, 0.75f) == 0, "no floor stays none");
     CHECK(vkpace_span_pct(0, 1, 1, 1) == 0 && vkpace_span_pct(60, 0, 0, 0) == 60 && vkpace_span_pct(250, 0, 1, 0) == 100, "DM_VK_ADPF_SPAN wins, clamped");
 
     if (fails) { printf("t_android_pace: %d failed\n", fails); return 1; }

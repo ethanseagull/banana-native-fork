@@ -245,14 +245,24 @@ static void pc_open_once(void) {
     pw_start();
 }
 static void pc_open(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, pc_open_once); }   // (the prewarm threads it starts call it too: they wait for it)
+// The folder of path made durable after a rename into it (the new name is in the folder's own blocks, which fsync on the file does not write)
+static void pc_sync_dir(const char *path) {
+    char d[1100]; snprintf(d, sizeof d, "%s", path);
+    char *sl = strrchr(d, '/'); if (!sl) return;
+    *sl = 0; if (!d[0]) { d[0] = '/'; d[1] = 0; }
+    int fd = open(d, O_RDONLY | O_DIRECTORY | O_CLOEXEC); if (fd < 0) return;
+    fsync(fd); close(fd);
+}
 // len bytes of data to path through tmp, whole or not at all: 1 when path holds them. The stream is closed exactly once (fclose ends it even when it fails, so a second
-// fclose on the failure path was undefined), and tmp is removed on any failure; the file path held before stays
+// fclose on the failure path was undefined), and tmp is removed on any failure; the file path held before stays. The data reaches storage before the rename (fsync): without
+// it a kill or a power loss right after a save could leave the new name on a file whose data was still in the page cache, an empty or partial cache the next run threw away
 static int pc_write_atomic(const char *path, const char *tmp, const void *data, size_t len) {
     FILE *f = data ? fopen(tmp, "wb") : NULL;
     if (f) {
         int ok = fwrite(data, 1, len, f) == len;
+        if (ok && (fflush(f) || fsync(fileno(f)))) ok = 0;
         if (fclose(f)) ok = 0;
-        if (ok && !rename(tmp, path)) return 1;
+        if (ok && !rename(tmp, path)) { pc_sync_dir(path); return 1; }
     }
     unlink(tmp);
     return 0;
@@ -320,6 +330,13 @@ void vka_pso_save(int force) {
     }
     g_save_ns = t;
     pthread_mutex_lock(&g_save_mu); save_now(); pthread_mutex_unlock(&g_save_mu);
+}
+// The app leaves the screen or the system asks for memory back (onStop, onTrimMemory: nxhost_lifecycle). A process in the background can be killed at any moment without
+// another call, which lost up to DM_VK_PCACHE_SAVE_S (20 s) of pipelines; so the pipelines made since the last save are saved now, on the saver thread, whatever the interval
+void vka_pso_save_soon(void) {
+    if (!g_pc || !g_sv_up || __atomic_load_n(&g_made, __ATOMIC_RELAXED) == g_saved_at) return;
+    pthread_mutex_lock(&g_sv_mu); g_sv_want = 1; pthread_cond_signal(&g_sv_cv); pthread_mutex_unlock(&g_sv_mu);
+    VLOG("pipeline cache: saving now (the app left the screen or the system is short of memory)");
 }
 void vka_gpl_line(char *out, size_t n);
 void vka_pso_async_line(char *out, size_t n);
@@ -1307,7 +1324,7 @@ static void busy_wait(gval *g) {
     while (g->busy) pthread_cond_wait(&g_busy_cv, &g_mu);
     atomic_fetch_add(&g_pw_wait_ns, now_ns() - t0);
 }
-// DM_VK_PSO_ASYNC=N (restart; default 0 = off): a stopgap for frame-path pipelines on slow compilers (Turnip on the Adreno 740 made Donkey Kong Bananza's fragment shader
+// DM_VK_PSO_ASYNC=N (restart; unset: 2 without graphics pipeline libraries, else 0 = off; see as_want): a stopgap for frame-path pipelines on slow compilers (Turnip on the Adreno 740 made Donkey Kong Bananza's fragment shader
 // libraries in 77-213 ms, 96 pipelines and 13.7 s of frame waits in 40 s of wall punching). The frame path still makes the cache-only try (a fraction of a millisecond when
 // the pipeline cache has it); on a miss the entry is made on one of N background threads (at most 4) and its draws are skipped until it is there, as Eden's asynchronous
 // shaders do. A skipped draw is missing from that frame only where the game draws its targets again every frame; a pass into a target the game drew in neither of the two
@@ -1373,14 +1390,35 @@ static void *as_main(void *a) {
     }
     return NULL;
 }
-static int g_as_n;
-static void as_start(void) {
-    int v = VKA_ENV("DM_VK_PSO_ASYNC", 0); v = v < 0 ? 0 : v > 4 ? 4 : v;
-    g_as_order = VKA_ENV("DM_VK_PSO_ORDER", 1) != 0; { int f = VKA_ENV("DM_VK_PSO_FAIR_MS", 2000); g_as_fair_ns = f > 0 ? (uint64_t)f * 1000000ull : (uint64_t)INT64_MAX; }   // (0: the oldest never takes a turn)
-    for (int i = 0; i < v; i++) { pthread_t th; if (!vka_compiler_thread(&th, as_main, NULL)) { pthread_detach(th); g_as_n++; } }
-    if (v) VLOG("asynchronous pipelines: %d of %d background threads (DM_VK_PSO_ASYNC): a pipeline the cache lacks is made off the frame path and its draws are skipped until then", g_as_n, v);
+static _Atomic int g_as_n, g_as_auto;
+// How many threads when DM_VK_PSO_ASYNC is not set (2026-11-28): 2 where the device links no pipelines from libraries (no VK_EXT_graphics_pipeline_library with fast linking, or
+// GPL turned itself off after the driver refused its libraries, as Qualcomm's on the Adreno 840 does): there every pipeline the cache lacks is compiled whole on the frame path,
+// tens to thousands of milliseconds each. With GPL a miss is linked at once, so no thread is started. The launcher sets the switch itself (Game settings › Background
+// pipelines, on by default); this is the default of every other way the host is started
+static int as_want(int *autov) {
+    int v = VKA_ENV("DM_VK_PSO_ASYNC", -1);
+    *autov = v < 0;
+    if (v < 0) v = gpl_on() ? 0 : 2;
+    return v > 4 ? 4 : v;
 }
-static int as_threads(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, as_start); return g_as_n; }
+static void as_spawn(int v, const char *why) {
+    int n = 0;
+    for (int i = 0; i < v; i++) { pthread_t th; if (!vka_compiler_thread(&th, as_main, NULL)) { pthread_detach(th); n++; } }
+    atomic_store(&g_as_n, n);
+    if (v) VLOG("asynchronous pipelines: %d of %d background threads (%s): a pipeline the cache lacks is made off the frame path and its draws are skipped until then", n, v, why);
+}
+static void as_start(void) {
+    int autov, v = as_want(&autov);
+    g_as_order = VKA_ENV("DM_VK_PSO_ORDER", 1) != 0; { int f = VKA_ENV("DM_VK_PSO_FAIR_MS", 2000); g_as_fair_ns = f > 0 ? (uint64_t)f * 1000000ull : (uint64_t)INT64_MAX; }   // (0: the oldest never takes a turn)
+    atomic_store(&g_as_auto, autov);
+    as_spawn(v, autov ? "DM_VK_PSO_ASYNC unset, no graphics pipeline libraries" : "DM_VK_PSO_ASYNC");
+}
+static void as_start_late(void) { as_spawn(2, "DM_VK_PSO_ASYNC unset, graphics pipeline libraries turned off"); }
+static int as_threads(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT, late = PTHREAD_ONCE_INIT; pthread_once(&once, as_start);
+    if (!atomic_load(&g_as_n) && atomic_load(&g_as_auto) && !gpl_on()) pthread_once(&late, as_start_late);   // GPL gave up after the threads were decided
+    return atomic_load(&g_as_n);
+}
 static void as_queue(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k, uint64_t t0) {
     as_job *j = malloc(sizeof *j);
     if (!j) { gfx_build(g, len, sh, lay, k, 0, 0, t0); return; }

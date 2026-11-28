@@ -1443,6 +1443,12 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (started) { stopped = true; if (!isChangingConfigurations()) hostInBackground = true; Native.lifecycle(1); }
         super.onStop();
     }
+    /** The system is short of memory (a level at or past TRIM_MEMORY_RUNNING_LOW, or the app in the background): the host saves the pipelines it made since its last save, as the
+     *  process may be killed next without another call (input_android.c nxhost_lifecycle 6) */
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (started && level >= TRIM_MEMORY_RUNNING_LOW) Native.lifecycle(6);
+    }
     @Override public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
         fitOrientation();   // a fold or an unfold changes the display: the other screen may want the other answer

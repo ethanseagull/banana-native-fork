@@ -1,4 +1,6 @@
 """check_rewrite.py on modules patch_nso.py really rewrote (synthetic NROs, no game files), with defects put into the output as a broken rewriter would leave them."""
+import contextlib
+import io
 import os
 from pathlib import Path
 import struct
@@ -6,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(TOOLS), str(TOOLS / 'tests')]
@@ -69,13 +72,11 @@ class Rewritten(Helpers):
         self.assertEqual(r.warnings, [])
         self.assertGreater(r.patch_bytes, 0)
 
-    def test_x18_counter_gate_is_a_warning(self):
+    def test_x18_counter_gate_is_clean(self):   # the host writes the counter to the K18 slot (hle.c gate_dispatch)
         out = self.rewrite([MRS_X18_CNTPCT, RET])
         r = check_rewrite.check(str(out), 'nro0')
-        self.assertEqual(r.errors, [])
-        self.assertEqual(len(r.warnings), 1)
-        self.assertEqual((r.warnings[0].where, r.warnings[0].offset), ('gates', FUNC))
-        self.assertIn('K18', r.warnings[0].what)
+        self.assertEqual(r.errors, [], '\n'.join(map(str, r.findings)))
+        self.assertEqual(r.warnings, [])
 
     def test_stub_reading_tpidrro_is_an_error(self):   # the v0.3.44 crash: a stub that reads tpidrro_el0 on Linux
         out = self.rewrite([CSEL_X0_X1_X18, RET])
@@ -111,7 +112,11 @@ class Rewritten(Helpers):
         out = self.rewrite([MRS_X18_CNTPCT, RET])
         run = lambda *a: subprocess.run([sys.executable, str(TOOLS / 'check_rewrite.py'), str(out), 'nro0', *a], capture_output=True, text=True)  # noqa: E731
         self.assertEqual(run().returncode, 0)
-        self.assertEqual(run('--strict').returncode, 1)
+        self.assertEqual(run('--strict').returncode, 0)   # clean: no warning for --strict to fail on
+        warned = check_rewrite.Report('nro0', 'android', [check_rewrite.Finding('warning', 'text', 0, 'no MOD0')], 0, 0, 0)
+        with unittest.mock.patch.object(check_rewrite, 'check', return_value=warned), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check_rewrite.main([str(out), 'nro0']), 0)
+            self.assertEqual(check_rewrite.main([str(out), 'nro0', '--strict']), 1)   # --strict fails on a warning too
         self.poke(out, 'patch', MRS_X0_TPIDRRO)
         r = run()
         self.assertEqual(r.returncode, 1)
