@@ -81,7 +81,7 @@ class UpdaterSource(unittest.TestCase):
         runtime and cannot catch it, so the launcher's sources must pass a StringBuffer (issue 252: a crash at start whenever the notes had an image)"""
         import re
         for f in sorted(SRC.glob('*.java')):
-            t = f.read_text()
+            t = f.read_text(encoding='utf-8')
             if not re.search(r'\.append(Replacement|Tail)\(', t):
                 continue
             self.assertNotIn('StringBuilder b = new StringBuilder()', t.split('htmlImages(String s)')[-1].split('}')[0] if f.name == 'ReleaseNotes.java' else '', f.name)

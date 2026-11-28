@@ -190,6 +190,11 @@ static void ownership(void) {
     assert(!pages(1, alias, 16 * P));
     memset((void *)alias, 0x34, 16 * P);
     assert(!map(stack + P, alias + P, 2 * P));
+    // MapMemory moves: the destination holds the bytes, and the source's whole host pages go back to the kernel (Horizon makes it inaccessible; UnmapMemory copies back)
+    assert(*(uint8_t *)(stack + P) == 0x34 && *(uint8_t *)(stack + 3 * P - 1) == 0x34);
+#ifdef __linux__
+    if (memory_getpagesize() == P) assert(*(uint8_t *)(alias + P) == 0 && *(uint8_t *)(alias + 3 * P - 1) == 0);
+#endif
     expect(alias + P, alias + P, 2 * P, 5, 1, 0);
     expect(alias, alias, P, 5, 0, 3);
     expect(alias + 3 * P, alias + 3 * P, 13 * P, 5, 0, 3);
@@ -204,13 +209,13 @@ static void ownership(void) {
     assert(!pages(1, alias, 4 * P)); // initializes a hole beside the borrowed source
     assert(!pages(1, alias + 15 * P, 2 * P));
     expect(alias + P, alias + P, 2 * P, 5, 1, 0);
-    assert(*(uint8_t *)(alias + P) == 0x34);
+    assert(*(uint8_t *)(stack + P) == 0x34);   // the authoritative copy, the destination, survives the recommit
     expect(UINTPTR_MAX, UINTPTR_MAX - P + 1, P, 0, 0, 0);
     assert(call(2, alias + P, P, 3) == BAD && call(3, alias + P, P, 0) == BAD);
     assert(unmap(stack + P, alias + P, P) == BAD);
     assert(unmap(stack + P, alias + 4 * P, 2 * P) == BAD);
     assert(!pages(0, alias, P) && !pages(1, alias, P));
-    assert(*(uint8_t *)(alias + P) == 0x34);
+    assert(*(uint8_t *)(stack + P) == 0x34);
     memset((void *)(stack + P), 0x76, 2 * P);
     readonly_base = alias; readonly_size = memory_getpagesize();
     assert(!mprotect((void *)readonly_base, readonly_size, PROT_READ));

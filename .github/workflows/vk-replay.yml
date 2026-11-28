@@ -1,0 +1,106 @@
+# The Vulkan replay (dm/gfx/vk_android) on a software GPU, without a phone: the aarch64 Linux host (linux/) built natively on an arm64 runner and run against
+# Mesa's lavapipe (llvmpipe) with the Khronos validation layer (DM_VK_VALIDATE=1).
+#   selftest   nxhost --vk-selftest: the replay's own frames (clears, a textured draw, a dispatch, readbacks; vka_selftest.c), no game files
+#   capture    nxhost --vk-capture-test: two synthetic frames through the capture hooks (vka_captest.c), then nxhost --replay of the file: the replayed frame must
+#              match the captured one (vka_replay.c, the phone's nxreplay)
+# lavapipe has no VK_EXT_map_memory_placed (Mesa 25.2 on the runner): the replay takes the path of a driver without placed maps, as on some Mali phones.
+name: vk-replay
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [android, main, fork/vk-replay]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vk-replay-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GAME: 040074A01BF12000   # any Android profile: the selftest draws no game
+  SDL3_VER: release-3.4.2   # linux/build-sdl3.sh's
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  selftest:
+    name: Vulkan selftest on lavapipe (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compiler, Vulkan loader, lavapipe and the validation layer
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld cmake ninja-build python3 libvulkan-dev zlib1g-dev libxcb1-dev mesa-vulkan-drivers vulkan-tools vulkan-validationlayers gdb > /dev/null
+      - name: SDL3 from cache
+        id: sdl3
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: sdl3/out
+          key: sdl3-arm64-${{ env.SDL3_VER }}-headless
+      - name: SDL3, no display or audio backends (the runs are headless)
+        if: steps.sdl3.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --depth 1 -b "$SDL3_VER" https://github.com/libsdl-org/SDL sdl3/src
+          cmake -S sdl3/src -B sdl3/b -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/sdl3/out" -DSDL_SHARED=ON -DSDL_STATIC=OFF \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_KMSDRM=OFF -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_PIPEWIRE=OFF -DSDL_PULSEAUDIO=OFF \
+            -DSDL_ALSA=OFF -DSDL_JACK=OFF -DSDL_SNDIO=OFF -DSDL_UNIX_CONSOLE_BUILD=ON > /dev/null
+          ninja -C sdl3/b install > /dev/null
+      - name: Build nxhost (linux/host, native aarch64)
+        run: |
+          cmake -S linux/host -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_ASM_COMPILER=clang -DGAME="$GAME" -DNX_SYSROOT="$PWD/sdl3/out" > /dev/null
+          ninja -C build -k 0 2>&1 | grep -E "error|warning: (implicit|incompatible)" | head -100 || true
+          ninja -C build | tail -3
+      - name: Selftest on lavapipe, then with validation
+        # DM_VK_FD_ALIAS=0: lavapipe crashes in vkFreeMemory after the exported-memory alias probe (vka_fd_alias.h vka_fd_probe, first run 2026-11-28).
+        # lavapipe has no placed maps, so the selftest counts that one check failed and runs the rest on a mapped allocation: exit 1 with "NOT placed" is a pass here
+        run: |
+          mkdir -p logs; export LD_LIBRARY_PATH="$PWD/sdl3/out/lib" NX_HEADLESS=1 DM_VK_FD_ALIAS=0
+          # a run that ends on a signal runs again under gdb for the backtraces (the host's own crash report needs the game's modules). gdb is not used
+          # for every run: after a clean exit its 'bt' fails and batch mode then exits 1 whatever the program returned
+          run() { timeout 900 ./build/nxhost_"$GAME" --vk-selftest 30; local r=$?
+                  [ $r -ge 128 ] && timeout 900 gdb -q -batch -ex run -ex 'bt 30' -ex 'thread apply all bt 8' --args ./build/nxhost_"$GAME" --vk-selftest 30; return $r; }
+          verdict() {   # $1 log, $2 exit status
+            if [ "$2" = 0 ]; then echo pass; elif [ "$2" = 1 ] && grep -q "NOT placed" "$1" && grep -q "selftest: .*FAILED" "$1"; then echo "pass (unplaced)"; else echo FAIL; fi
+          }
+          set +e
+          run > logs/selftest.log 2>&1; rc=$?
+          DM_VK_VALIDATE=1 run > logs/selftest-validate.log 2>&1; rv=$?
+          set -e
+          for f in selftest selftest-validate; do
+            echo "=== $f"; grep -vE "^(VUID|Validation|    )" logs/$f.log | grep -vE "^\[(New|Thread) " | tail -40
+          done
+          echo "=== validation messages by VUID"
+          grep -oE "^VUID-[A-Za-z0-9_:-]+" logs/selftest-validate.log | sort | uniq -c | sort -rn | head -40
+          a=$(verdict logs/selftest.log $rc); b=$(verdict logs/selftest-validate.log $rv)
+          echo "selftest: exit $rc, $a; with validation: exit $rv, $b"
+          # the only validation messages allowed: the two of the deliberate unadvertised placed-map probe (vka_dev.c vka_placed_probe_n)
+          other=$(grep -oE "^VUID-[A-Za-z0-9_:-]+" logs/selftest-validate.log | grep -vxE "VUID-VkMemoryMapInfoKHR-(pNext-pNext|flags-zerobitmask)" | sort -u || true)
+          [ -z "$other" ] || { echo "::error::validation messages: $other"; exit 1; }
+          [ "${a%% *}" = pass ] && [ "${b%% *}" = pass ]
+      - name: Capture two synthetic frames, replay the second
+        run: |
+          mkdir -p logs cap; export LD_LIBRARY_PATH="$PWD/sdl3/out/lib" NX_HEADLESS=1 DM_VK_FD_ALIAS=0
+          g() { timeout 600 ./build/nxhost_"$GAME" "$@"; local r=$?; [ $r -ge 128 ] && timeout 600 gdb -q -batch -ex run -ex 'bt 30' --args ./build/nxhost_"$GAME" "$@"; return $r; }
+          set +e
+          g --vk-capture-test "$PWD/cap/synthetic.nvncap" > logs/capture.log 2>&1; rc=$?
+          echo "=== capture (exit $rc)"; grep -vE "^\[(New|Thread) " logs/capture.log | tail -40
+          [ $rc = 0 ] || exit 1
+          DM_VK_VALIDATE=1 g --replay "$PWD/cap/synthetic.nvncap" --warm 2 > logs/replay.log 2>&1; rr=$?
+          set -e
+          echo "=== replay (exit $rr)"; grep -vE "^(VUID|Validation|    )" logs/replay.log | grep -vE "^\[(New|Thread) " | tail -40
+          echo "=== validation messages by VUID"; grep -oE "^VUID-[A-Za-z0-9_:-]+" logs/replay.log | sort | uniq -c | sort -rn | head -20
+          cp cap/*.png logs/ 2>/dev/null || true
+          exit $rr
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: logs-vk-selftest
+          path: logs/

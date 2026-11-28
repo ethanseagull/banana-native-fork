@@ -249,6 +249,15 @@ For a wrong compute result, `--env DM_VK_DISPATCH_LOG=1` logs each dispatch of t
 
 For the NaN hunt (`DM_VK_NANSCAN`): `--env DM_VK_NANSCAN=1` (or 2) on the replay logs the first pass writing NaN / Inf texels as in the game, in seconds per try instead of a level load.
 
+### Without a phone (Linux and CI)
+
+The same replayer runs in the aarch64 Linux host: `nxhost_<id> --replay <capture> [options]` ([linux/README.md](../linux/README.md#run)).
+On every push to its branch, `.github/workflows/vk-replay.yml` runs the Vulkan selftest and a synthetic capture's round trip
+(`--vk-capture-test`, then `--replay`) on lavapipe, Mesa's software driver, with the validation layer
+([linux/README.md](../linux/README.md#ci-without-a-phone)). A capture of a game frame replays the same way on any aarch64 Linux
+machine with lavapipe or a GPU, given the pack's shader library; it is game data, so it is kept with the game's work folder
+and never committed or uploaded with the repository.
+
 ## Fast test runs
 
 For an agent's test run that only has to reach the first level, one line in `env.txt` does it as fast as the game allows:

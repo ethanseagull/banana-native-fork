@@ -3582,11 +3582,43 @@ class InProcess:
         return f
     def map(self, fn, it): return map(fn, it)
 
+def _pool_init_file(path, large_lock):
+    """_pool_init with its arguments read from the file pool wrote them to (pool, spawn start method). The file is this run's own (mkstemp: created new, the user's
+    temporary folder, readable only by the user), so plain pickle reads it"""
+    with open(path, 'rb') as f: common, trees, zdicts = pickle.load(f)
+    _pool_init(common, trees, zdicts, large_lock)
+
+class SpilledPool:
+    """A process pool whose initializer reads its arguments from a temporary file (pool); the file is removed once the pool has shut down (its workers start
+    as jobs come in, so it is read until then)"""
+    def __init__(self, ex, path): self.ex, self.path = ex, path
+    def __enter__(self): return self.ex.__enter__()
+    def __exit__(self, *exc):
+        try: return self.ex.__exit__(*exc)
+        finally:
+            try: _remove(self.path)
+            except OSError: pass
+
 def pool(J, common, trees, zdicts):
-    """The scan's workers: J processes sharing one lock for the large files read whole (LARGE_LOCK), or this process when J is 1 (InProcess)"""
+    """The scan's workers: J processes sharing one lock for the large files read whole (LARGE_LOCK), or this process when J is 1 (InProcess).
+    Where workers are not forked (Windows, and the spawn / forkserver start methods elsewhere) the initializer's arguments reach each worker pickled through the
+    pipe, as the results do (scan_batch_spilled): the borrowed Unity type trees and TotK's zstd dictionaries can be tens of MB, and on Windows one pipe write of a
+    very large message fails with WinError 87 (issue #482). Arguments larger than SPILL then go through a temporary file that each worker reads (_pool_init_file)"""
     if J <= 1: return InProcess(_pool_init, (common, trees, zdicts))
     import multiprocessing
-    return cf.ProcessPoolExecutor(J, initializer=_pool_init, initargs=(common, trees, zdicts, multiprocessing.Lock()))
+    lock = multiprocessing.Lock()
+    if multiprocessing.get_start_method(allow_none=False) != 'fork':
+        data = pickle.dumps((common, trees, zdicts), protocol=pickle.HIGHEST_PROTOCOL)
+        if len(data) > SPILL:
+            import tempfile
+            fd, path = tempfile.mkstemp(prefix='dm_split_init_', suffix='.pkl')
+            try:
+                with os.fdopen(fd, 'wb') as f: f.write(data)
+            except BaseException:
+                _remove(path); raise
+            del data
+            return SpilledPool(cf.ProcessPoolExecutor(J, initializer=_pool_init_file, initargs=(path, lock)), path)
+    return cf.ProcessPoolExecutor(J, initializer=_pool_init, initargs=(common, trees, zdicts, lock))
 
 class ScanCache:
     """The scan's finished jobs kept in a folder (DM_SPLIT_RESUME), so a split stopped part way scans only the jobs it had not finished. The phone's split runs

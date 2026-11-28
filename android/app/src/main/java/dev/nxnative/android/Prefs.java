@@ -11,11 +11,67 @@ final class Prefs {
      * A settings file, read again whenever another process has written it. The launcher and the game (GameActivity, in its own process :game) each keep the file in memory:
      * with MODE_PRIVATE a change made in the game's panel stayed unseen by the launcher, whose next write put its old copy back over it, so in-game settings came back
      * as they were. MODE_MULTI_PROCESS reloads the file on each getSharedPreferences when it changed on disk (deprecated, still honoured), so every access goes through
-     * here, and writes use commit(): written before the call returns, so Stop (which ends the game's process) cannot drop one still queued by apply().
+     * here. A write still rewrote the whole file from the writer's copy, read at its last getSharedPreferences: two processes (the launcher, :game, :pack) writing close
+     * together, or one that held an Editor a while, put back the other's older values. So writes go through {@link Shared}: under a lock shared by every process of the
+     * app, the file is read again and only the edit's own changes are applied to it, then written with commit(), before the call returns (apply() included, so Stop, which
+     * ends the game's process, cannot drop a write still queued)
      */
-    @SuppressWarnings("deprecation")
-    static SharedPreferences open(Context c, String name) { return c.getSharedPreferences(name, Context.MODE_MULTI_PROCESS); }
+    static SharedPreferences open(Context c, String name) { return new Shared(c.getApplicationContext() != null ? c.getApplicationContext() : c, name); }
     static SharedPreferences of(Context c) { return open(c, "launcher"); }
+
+    /** The settings file name as the app's processes share it (see {@link #open}): reads from the file as it is on disk now, writes under the processes' lock */
+    static final class Shared implements SharedPreferences {
+        private static final Object IN_PROCESS = new Object();   // a FileChannel lock is the process's: its threads take turns here first
+        private final Context c; private final String name;
+        Shared(Context c, String name) { this.c = c; this.name = name; }
+
+        @SuppressWarnings("deprecation")
+        private SharedPreferences fresh() { return c.getSharedPreferences(name, Context.MODE_MULTI_PROCESS); }
+
+        @Override public java.util.Map<String, ?> getAll() { return fresh().getAll(); }
+        @Override public String getString(String k, String d) { return fresh().getString(k, d); }
+        @Override public java.util.Set<String> getStringSet(String k, java.util.Set<String> d) { return fresh().getStringSet(k, d); }
+        @Override public int getInt(String k, int d) { return fresh().getInt(k, d); }
+        @Override public long getLong(String k, long d) { return fresh().getLong(k, d); }
+        @Override public float getFloat(String k, float d) { return fresh().getFloat(k, d); }
+        @Override public boolean getBoolean(String k, boolean d) { return fresh().getBoolean(k, d); }
+        @Override public boolean contains(String k) { return fresh().contains(k); }
+        @Override public void registerOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) { fresh().registerOnSharedPreferenceChangeListener(l); }
+        @Override public void unregisterOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) { fresh().unregisterOnSharedPreferenceChangeListener(l); }
+        @Override public Editor edit() { return new Ed(); }
+
+        /** The edit's changes, in order, applied to the file as it is when the edit is written */
+        private final class Ed implements Editor {
+            private final java.util.List<java.util.function.Consumer<Editor>> ops = new java.util.ArrayList<>();
+            private boolean clear;
+            @Override public Editor putString(String k, String v) { ops.add(e -> e.putString(k, v)); return this; }
+            @Override public Editor putStringSet(String k, java.util.Set<String> v) { java.util.Set<String> s = v == null ? null : new java.util.HashSet<>(v); ops.add(e -> e.putStringSet(k, s)); return this; }
+            @Override public Editor putInt(String k, int v) { ops.add(e -> e.putInt(k, v)); return this; }
+            @Override public Editor putLong(String k, long v) { ops.add(e -> e.putLong(k, v)); return this; }
+            @Override public Editor putFloat(String k, float v) { ops.add(e -> e.putFloat(k, v)); return this; }
+            @Override public Editor putBoolean(String k, boolean v) { ops.add(e -> e.putBoolean(k, v)); return this; }
+            @Override public Editor remove(String k) { ops.add(e -> e.remove(k)); return this; }
+            @Override public Editor clear() { clear = true; ops.clear(); return this; }
+            @Override public boolean commit() {
+                synchronized (IN_PROCESS) {
+                    java.io.File lf = new java.io.File(c.getNoBackupFilesDir(), "prefs-" + name + ".lock");
+                    try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(lf, "rw"); java.nio.channels.FileLock ignored = raf.getChannel().lock()) {
+                        return write();
+                    } catch (java.io.IOException | RuntimeException e) {   // no lock (storage full, an odd file): written as before, without it
+                        android.util.Log.w("nxnative", "settings " + name + ": written without the processes' lock: " + e);
+                        return write();
+                    }
+                }
+            }
+            private boolean write() {
+                Editor e = fresh().edit();   // the file as it is now (another process's write is read in first)
+                if (clear) e.clear();
+                for (java.util.function.Consumer<Editor> op : ops) op.accept(e);
+                return e.commit();
+            }
+            @Override public void apply() { commit(); }
+        }
+    }
 
     /**
      * The update channel (Settings › Updates › Update channel; UpdateCheck.STABLE or HOTFIX): "update_channel", else the older Small fix updates switch

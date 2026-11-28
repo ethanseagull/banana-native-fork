@@ -862,13 +862,44 @@ static void fiber_pac_apply(module_t *m) {
 #endif
 }
 
-static uint8_t *slurp(const char *path, size_t *n) {
-    int fd = open(path, O_RDONLY);
+// A module's file is read straight into its place (map_image): it used to be read whole into a malloc'd copy (unchecked) and then copied, so loading took twice the module's
+// size at its peak (main is up to ~185 MB) and the copy's pages were dirtied twice
+static int image_open(const char *path, size_t *n) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) die("open %s", path);
-    struct stat st; fstat(fd, &st);
-    uint8_t *p = malloc(st.st_size);
-    if (read(fd, p, st.st_size) != st.st_size) die("read %s", path);
-    close(fd); *n = st.st_size; return p;
+    struct stat st; if (fstat(fd, &st)) die("stat %s", path);
+    *n = (size_t)st.st_size; return fd;
+}
+static void image_read(int fd, const char *path, uint8_t *dst, uint64_t off, uint64_t len) {   // len bytes at file offset off into dst, whole or die
+    while (len) {
+        ssize_t r = pread(fd, dst, len > (1u << 30) ? (1u << 30) : (size_t)len, (off_t)off);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) die("read %s at %#llx: %s", path, (unsigned long long)off, r ? strerror(errno) : "end of file");
+        dst += r; off += (uint64_t)r; len -= (uint64_t)r;
+    }
+}
+// The image part of the file (offset == image offset, [0, flen)) into base. Its read-only data, the whole pages of [ro_off, data_off) that lie past the text's seal (rx) and
+// before hi (where executable or other pages start), is mapped from the file instead (MAP_PRIVATE): those pages stay clean file pages the kernel can drop under memory pressure
+// and read back, where the anonymous copy could only be compressed into zram (Forgejo #438, #698: games killed by the low-memory killer). A write (a relocation, a patch)
+// copies just that page. Code is never file-backed: Android does not let an app execute pages mapped from its data files (SELinux, targetSdk >= 29; shared storage is noexec),
+// which is why the text is read into anonymous pages. The file must not be rewritten in place while mapped: the packer swaps modules in by rename (pack_android.py swap_in),
+// which leaves a running game's file as it was. DM_MODULE_FILEMAP=0: read it all, as before
+static uint64_t image_place(module_t *m, int fd, const char *path, uint8_t *base, uint64_t flen, uint64_t rx, uint64_t hi) {
+    static long pg; if (!pg) pg = sysconf(_SC_PAGESIZE);
+    const char *e = getenv("DM_MODULE_FILEMAP");
+    uint64_t lo = m->ro_off > rx ? m->ro_off : rx, end = m->data_off < hi ? m->data_off : hi;
+    if (end > flen) end = flen;
+    lo = (lo + (uint64_t)pg - 1) & ~(uint64_t)(pg - 1); end &= ~(uint64_t)(pg - 1);
+    if ((e && !strcmp(e, "0")) || !m->ro_off || !m->data_off || end <= lo || ((uintptr_t)base & (uintptr_t)(pg - 1))) { image_read(fd, path, base, 0, flen); return 0; }
+    image_read(fd, path, base, 0, lo);
+    if (mmap(base + lo, end - lo, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, (off_t)lo) == MAP_FAILED) {
+        LOG("[RED] %s: read-only data not mapped from its file (%s): read into memory", m->name, strerror(errno));
+        image_read(fd, path, base + lo, lo, end - lo);
+    } else if (end - lo) {
+        static int told; if (!told++) LOG("module read-only data mapped from the pack's files (DM_MODULE_FILEMAP=0: read into memory)");
+    }
+    image_read(fd, path, base + end, end, flen - end);
+    return end - lo;
 }
 
 // Pointer authentication, host side. Switch 2 modules return through RETAA/RETAB
@@ -934,7 +965,8 @@ static uint8_t *module_mmap(const char *name, size_t len, int nro) {   // the ne
 // what lies between (ro and data on the same page can only go together) is writable
 static void map_image(module_t *m, const char *dir) {
     char path[1024]; snprintf(path, sizeof path, "%s/%s.patched.bin", dir, m->name);
-    size_t sz; uint8_t *raw = slurp(path, &sz);
+    size_t sz; int fd = image_open(path, &sz);
+    uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;   // the text's seal: never file-backed (image_place)
     if (m->patch_off < 0) {
         // Patch area before the base: file = the first part of the image (text + ro + data) + patch area; bss and the key page are anonymous zero pages. The gap from the patch area's end to the base is left inaccessible (PROT_NONE)
         // With a back patch area (patch_nso.py TWO) the file ends with it, BACK_LEN bytes, copied to BACK_OFF in the image
@@ -945,10 +977,10 @@ static void map_image(module_t *m, const char *dir) {
         uint8_t *a = module_mmap(m->name, pre + m->size, m->nro);   // the module arena (see above)
         if (a == MAP_FAILED) die("%s mmap %#llx", m->name, (unsigned long long)(pre + m->size));
         m->base = a + pre;
-        memcpy(m->base, raw, fl); memcpy(a, raw + fl, sz - bl - fl); if (bl) memcpy(m->base + m->back_off, raw + sz - bl, bl);
-        free(raw); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m);
+        image_place(m, fd, path, m->base, fl, rx, bl && m->back_off < fl ? m->back_off : fl);
+        image_read(fd, path, a, fl, sz - bl - fl); if (bl) image_read(fd, path, m->base + m->back_off, sz - bl, bl);
+        close(fd); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m);
         if (bl && mprotect(m->base + m->back_off, bl, PROT_READ | PROT_EXEC)) die("%s mprotect back patch", m->name);
-        uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
         if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
         if (mprotect(a, m->patch_len, PROT_READ | PROT_EXEC)) die("%s mprotect patch", m->name);
         if (pre > m->patch_len && mprotect(a + m->patch_len, pre - m->patch_len, PROT_NONE)) die("%s mprotect gap", m->name);
@@ -957,10 +989,10 @@ static void map_image(module_t *m, const char *dir) {
     m->size = (sz + 0x3FFF) & ~0x3FFFull;
     m->base = module_mmap(m->name, m->size, m->nro);   // the module arena (see above)
     if (m->base == MAP_FAILED) die("%s mmap", m->name);
-    memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m);
-    uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
+    uint64_t po = m->patch_off & ~0x3FFFull;   // the patch area: sealed read + execute below, so never file-backed either (nor the back one)
+    image_place(m, fd, path, m->base, sz, rx, m->back_len && m->back_off < po ? m->back_off : po);
+    close(fd); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m);
     if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
-    uint64_t po = m->patch_off & ~0x3FFFull;
     if (mprotect(m->base + po, m->size - po, PROT_READ | PROT_EXEC)) die("%s mprotect patch", m->name);
 }
 #endif

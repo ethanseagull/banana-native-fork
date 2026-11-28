@@ -98,6 +98,58 @@ public final class UpdateCheckJvmTest {
     static UpdateCheck.Update all(int[] cur, List<UpdateCheck.Release> gh, List<UpdateCheck.Release> fj) { return UpdateCheck.pickAll(Arrays.asList(gh, fj), cur); }
     static String where(UpdateCheck.Update u) { return u == null ? null : u.tag() + "@" + u.release.source.name; }
 
+    /** A build's own release sources (UpdateCheck.sources, -PnxUpdateSources) and the SHA256SUMS check (sumsAsset, sumFor, expected) */
+    static void forkSources() {
+        // the default list is the two fixed sources, as before
+        eq(UpdateCheck.SOURCES.size(), UpdateCheck.sources(UpdateCheck.DEFAULT_SOURCES).size(), "default list");
+        eq(GH.api, UpdateCheck.sources(UpdateCheck.DEFAULT_SOURCES).get(0).api, "default GitHub");
+        eq(FJ.api, UpdateCheck.sources(UpdateCheck.DEFAULT_SOURCES).get(1).api, "default Forgejo");
+        List<UpdateCheck.Source> own = UpdateCheck.sources(" forgejo:codeberg.org/fork/BananaNative , github:fork-org/banana.native ");
+        eq(2, own.size(), "two own sources");
+        eq("https://codeberg.org/api/v1/repos/fork/BananaNative/releases?limit=10", own.get(0).api, "Codeberg API");
+        eq("codeberg.org", own.get(0).name, "Codeberg name");
+        eq(true, UpdateCheck.allowedAsset("https://codeberg.org/fork/BananaNative/releases/download/v1.0.0/a.apk", own.get(0)), "Codeberg asset host");
+        eq(false, UpdateCheck.allowedAsset("https://git.eden-emu.dev/x.apk", own.get(0)), "the old mirror is not this source's host");
+        eq("https://api.github.com/repos/fork-org/banana.native/releases?per_page=10", own.get(1).api, "GitHub of another owner");
+        for (String bad : new String[] {"", "gitlab:a/b", "github:a", "github:a/b/c", "forgejo:a/b", "forgejo:Codeberg.org/a/b", "forgejo:127.0.0.1/a/b",
+                "forgejo:host:8443/a/b", "forgejo:user@codeberg.org/a/b", "github:../b", "github:a/b,", "forgejo:codeberg.org/a"}) {
+            boolean threw = false;
+            try { UpdateCheck.sources(bad); } catch (IllegalArgumentException e) { threw = true; }
+            eq(true, threw, "refused source list '" + bad + "'");
+        }
+
+        // SHA256SUMS
+        String apkName = "banana-native-v1.0.0.apk", other = HEX.replace('a', 'b');
+        eq(HEX, UpdateCheck.sumFor(HEX + "  " + apkName + "\n", apkName), "sha256sum text mode");
+        eq(HEX, UpdateCheck.sumFor(HEX.toUpperCase() + " *" + apkName, apkName), "binary mode, upper-case hex");
+        eq(HEX, UpdateCheck.sumFor(other + "  other.apk\r\n" + HEX + "  android/app/out/" + apkName + "\r\n", apkName), "a path: its last part counts; CRLF");
+        eq(null, UpdateCheck.sumFor(HEX + "  " + apkName + ".sig", apkName), "another file");
+        eq(null, UpdateCheck.sumFor("abc  " + apkName, apkName), "not 64 hex digits");
+        eq(UpdateCheck.BAD_DIGEST, UpdateCheck.sumFor(HEX + "  " + apkName + "\n" + other + "  " + apkName, apkName), "two values for one file");
+        eq(HEX, UpdateCheck.sumFor(HEX + "  " + apkName + "\n" + HEX + "  " + apkName, apkName), "the same value twice");
+        eq(null, UpdateCheck.sumFor(null, apkName), "no text");
+
+        UpdateCheck.Asset sums = new UpdateCheck.Asset("SHA256SUMS", "https://git.eden-emu.dev/moceure/BananaNative/releases/download/v9.0.0/SHA256SUMS", 100, null);
+        UpdateCheck.Asset foreign = new UpdateCheck.Asset("SHA256SUMS", "https://example.org/SHA256SUMS", 100, null);
+        UpdateCheck.Release withSums = new UpdateCheck.Release("v9.0.0", false, false, "", Arrays.asList(fjApk("v9.0.0"), sums), FJ);
+        eq(sums, UpdateCheck.sumsAsset(withSums), "the release's SHA256SUMS");
+        eq(null, UpdateCheck.sumsAsset(new UpdateCheck.Release("v9.0.0", false, false, "", Arrays.asList(fjApk("v9.0.0"), foreign), FJ)), "one on another host is not taken");
+        eq(null, UpdateCheck.sumsAsset(fjRel("v9.0.0")), "a release without one");
+        UpdateCheck.Update u = UpdateCheck.pick(Arrays.asList(withSums), new int[] {1, 0, 0});
+        eq(sums, u.sums, "the picked update carries it");
+        eq(null, u.sha256, "Forgejo gives no digest");
+
+        eq(HEX, UpdateCheck.expected(HEX, null), "the API's digest alone");
+        eq(HEX, UpdateCheck.expected(null, HEX), "SHA256SUMS alone");
+        eq(HEX, UpdateCheck.expected(HEX, HEX), "both, the same");
+        eq(null, UpdateCheck.expected(null, null), "neither");
+        for (String[] bad : new String[][] {{HEX, other}, {UpdateCheck.BAD_DIGEST, null}, {null, UpdateCheck.BAD_DIGEST}}) {
+            boolean threw = false;
+            try { UpdateCheck.expected(bad[0], bad[1]); } catch (IllegalStateException e) { threw = true; }
+            eq(true, threw, "refused " + bad[0] + " / " + bad[1]);
+        }
+    }
+
     /** The release sources: their fixed APIs, parsing both APIs' JSON (fixture: a recorded, trimmed Forgejo answer), the newest across sources, the asset hosts */
     static void sources(String fixture) throws java.io.IOException {
         eq(2, UpdateCheck.SOURCES.size(), "two sources");
@@ -197,6 +249,7 @@ public final class UpdateCheckJvmTest {
             System.out.println(spans(m));
             return;
         }
+        forkSources();
         // versions
         eq("0.1.4", v(UpdateCheck.tagVersion("v0.1.4")), "v tag");
         eq("0.1.4", v(UpdateCheck.tagVersion("0.1.4")), "bare tag");

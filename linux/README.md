@@ -68,6 +68,8 @@ game profile is compiled in, as on Android. Run time needs glibc ≥ 2.39, libSD
 ## Run
 
     nxhost_<id> --vk-selftest [frames]         # the replay's own selftest; NX_HEADLESS=1 for no window
+    nxhost_<id> --vk-capture-test <path>       # two synthetic frames through the capture hooks, the second captured to <path> (vka_captest.c)
+    nxhost_<id> --replay <capture> [options]   # the frame replayer, nxreplay's options (android/TESTING.md, Frame capture and replay)
     cd <pack folder> && DM_ROMFS=<game.nup or RomFS folder> DM_SAVE=… DM_TEMP=… DM_ROOT=… DM_AOC_DIR=… \
         HOME=… TMPDIR=… nxhost_<id> <pack folder>
 
@@ -78,8 +80,19 @@ full screen), `NX_HEADLESS=1` (no window), `NX_NO_WINDOW_OK=1` (go on when no wi
 ends with a `[RED]` line naming the display variables), `NX_VK_DISPLAY_TIMING=1` (below). Quit: close the window, Shift+Esc, or hold Select + Start on a pad for 2 seconds (a handheld's desktop has no keyboard, and a
 full-screen window no close button).
 
+## CI without a phone
+
+`.github/workflows/vk-replay.yml` builds this host natively on GitHub's arm64 Linux runner and runs it headless on Mesa's
+software Vulkan driver (lavapipe), with the Khronos validation layer: the selftest (its pixels checked, and no validation
+message but the two of the deliberate placed-map probe), then `--vk-capture-test` and `--replay` of that capture (the
+replayed frame must equal the captured one). lavapipe has no placed maps, so these runs take the path of a driver without
+them: the selftest counts that one check as failed and the replayer moves every region into mapped Vulkan memory. They
+check the replay's draw path, its pipelines and descriptors, and the capture format; not speed, and not a game's shaders.
+
 ## Device notes (docs/reference)
 
+- lavapipe (CI): [rendering.md](../docs/reference/rendering.md), "A device without surface extensions enabled VK_KHR_swapchain" and
+  "lavapipe crashes after the exported-memory alias probe". The CI runs set `DM_VK_FD_ALIAS=0`.
 - Gamescope's Vulkan layer and `VK_GOOGLE_display_timing`: [rendering.md](../docs/reference/rendering.md), "Present times
   through Gamescope's layer fault the GPU (Linux)". The host gives no present times unless `NX_VK_DISPLAY_TIMING=1`.
 - No swap: [memory.md](../docs/reference/memory.md), "The measured image cache limit with no swap (Linux)". Run with

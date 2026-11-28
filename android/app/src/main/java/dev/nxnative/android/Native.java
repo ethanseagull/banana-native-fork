@@ -79,7 +79,7 @@ final class Native {
     /** Display.getRotation(). */
     static native void motionRotation(int rotation);
 
-    /** 0 onPause, 1 onStop, 2 onStart, 3 onResume, 4 pause (the game suspended while its screen shows), 5 continue (input_android.h). */
+    /** 0 onPause, 1 onStop, 2 onStart, 3 onResume, 4 pause (the game suspended while its screen shows), 5 continue, 6 onTrimMemory (the pipeline cache is saved now; input_android.h). */
     static native void lifecycle(int event);
 
     /** Whether the host is paused (4 until 5; nxhost_paused): 1 or 0, -1 when this host has no such entry point. */

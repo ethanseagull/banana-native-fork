@@ -141,7 +141,7 @@ final class Updater {
 
     /** The sources this app asks, in order: UpdateCheck.SOURCES in the release app, those update.txt names in a test app (none without it) */
     static List<UpdateCheck.Source> sources(Context c) {
-        if (BuildConfig.NX_LIVE) return UpdateCheck.SOURCES;
+        if (BuildConfig.NX_LIVE) return configured();
         java.util.Map<String, String> o = override(c);
         List<UpdateCheck.Source> l = new ArrayList<>();
         if (o.containsKey("repo")) l.add(UpdateCheck.github(o.get("repo")));
@@ -153,6 +153,45 @@ final class Updater {
             l.add(new UpdateCheck.Source(host != null ? host : u, u, "application/json", null, hosts.toArray(new String[0])));
         }
         return l;
+    }
+
+    /**
+     * The release app's sources: BuildConfig.NX_UPDATE_SOURCES (build.gradle -PnxUpdateSources, UpdateCheck.sources' form) when the build names them, else
+     * UpdateCheck.SOURCES. A list that does not parse is a build mistake: the log says so and the app asks UpdateCheck.SOURCES
+     */
+    static List<UpdateCheck.Source> configured() {
+        String spec = BuildConfig.NX_UPDATE_SOURCES;
+        if (spec == null || spec.isEmpty()) return UpdateCheck.SOURCES;
+        try { return UpdateCheck.sources(spec); }
+        catch (IllegalArgumentException e) { Log.e(TAG, "NX_UPDATE_SOURCES: " + e.getMessage() + "; asking " + UpdateCheck.DEFAULT_SOURCES); return UpdateCheck.SOURCES; }
+    }
+
+    private static final int MAX_SUMS = 64 << 10;
+
+    /**
+     * The SHA-256 the APK of u is checked against (UpdateCheck.expected): the API's digest and, when the release carries UpdateCheck.SUMS, that file's line for
+     * the APK, fetched now through a URL no cache has seen (a re-uploaded asset then meets its new checksum, not one from when the app started: #427). null
+     * when the release gives neither; a Failure when they differ, the file does not list the APK, or (BuildConfig.NX_UPDATE_REQUIRE_HASH) there is none
+     */
+    static String expectedSha256(UpdateCheck.Update u) throws IOException {
+        String sums = null;
+        if (u.sums != null) {
+            if (!UpdateCheck.allowedAsset(u.sums.url, u.release.source)) throw new Failure(Tx.s(R.string.settings_the_download_link_is_not) + u.release.source.name + ": " + u.sums.url);
+            HttpsURLConnection c = open(UpdateCheck.busted(u.sums.url, Long.toString(System.currentTimeMillis())), "text/plain", u.release.source.name, API_CONNECT_MS, API_READ_MS, true);
+            String text;
+            try (InputStream in = c.getInputStream()) {
+                byte[] b = Streams.readUpTo(in, MAX_SUMS + 1);
+                if (b.length > MAX_SUMS) throw new Failure(UpdateCheck.SUMS + " is too large");
+                text = new String(b, StandardCharsets.UTF_8);
+            } finally { c.disconnect(); }
+            sums = UpdateCheck.sumFor(text, u.apk.name);
+            if (sums == null) throw new Failure(UpdateCheck.SUMS + " does not list " + u.apk.name);
+        }
+        String want;
+        try { want = UpdateCheck.expected(u.sha256, sums); }
+        catch (IllegalStateException e) { throw new Failure(e.getMessage()); }
+        if (want == null && BuildConfig.NX_UPDATE_REQUIRE_HASH) throw new Failure("the release gives no SHA-256 for " + u.apk.name + " (no digest, no " + UpdateCheck.SUMS + ")");
+        return want;
     }
 
     /** The version this app compares against: its versionName (a test app's update.txt version= instead) */
@@ -509,6 +548,7 @@ final class Updater {
         String name = "banana-native-" + u.tag().replaceAll("[^A-Za-z0-9._-]", "_");
         File part = new File(d, name + ".part"), apk = new File(d, name + ".apk");
         part.delete(); apk.delete();
+        String want = expectedSha256(u);   // before the download: a release whose checksums disagree is not downloaded
         MessageDigest md;
         try { md = MessageDigest.getInstance("SHA-256"); } catch (NoSuchAlgorithmException e) { throw new Failure("no SHA-256"); }
         long n = 0;
@@ -527,10 +567,10 @@ final class Updater {
         finally { conn.disconnect(); }
         p.at(n, size);
         if (size > 0 && n != size) { part.delete(); throw new Failure(Tx.s(R.string.settings_the_download_is_incomplete) + n + " of " + size + " bytes)"); }
-        if (u.sha256 != null) {
+        if (want != null) {
             StringBuilder h = new StringBuilder();
             for (byte x : md.digest()) h.append(String.format(Locale.ROOT, "%02x", x));
-            if (!h.toString().equals(u.sha256)) { part.delete(); throw new Failure("the download's SHA-256 does not match the release (" + h + ")"); }
+            if (!h.toString().equals(want)) { part.delete(); throw new Failure("the download's SHA-256 does not match the release (" + h + ")"); }
             Log.i(TAG, u.apk.name + ": " + n + " bytes, SHA-256 matches");
         } else Log.i(TAG, u.apk.name + ": " + n + " bytes (the release gives no SHA-256)");
         if (!part.renameTo(apk)) { part.delete(); throw new Failure(Tx.s(R.string.settings_cannot_rename_the_download)); }

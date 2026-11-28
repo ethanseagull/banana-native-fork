@@ -72,6 +72,10 @@ The APK is written to the build's `out/` folder as `banana-native-<version>.apk`
 - **The button-icon font.** The build makes `nintendo_ext.ttf` with `dm/tools/make_ext_font.py`, which needs Python with fontTools. Without it the build only warns, and every game draws `?` for button icons. Before you publish: `unzip -l <apk> | grep nintendo_ext` must list the font. This was missed in several releases once.
 - The APK's stage needs the Mario Tennis Fever helper library (`libcra.so`), a translator matching `python3 dm/gfx/tools/xlate_tree.py`, and no GPL `zbic` Python files; see [android/README.md](../../android/README.md) for the build.
 - Install it on a phone over the previous release (same key) and check that the app starts and the updater answers.
+- **A fork's own release host.** `-PnxUpdateSources=<list>` names where the app looks for updates, in order: `forgejo:<host>/<owner>/<name>` (Forgejo or Gitea, e.g. Codeberg) and `github:<owner>/<name>`, comma-separated. Without it the app asks the sources in `UpdateCheck.SOURCES`. A list that does not parse fails nothing at build time beyond its characters: the app logs it and asks the default sources, so check the `nxupdate` lines in logcat on the first install.
+- **`-PnxUpdateRequireHash=true`** makes the app refuse an update whose APK has no SHA-256 (no API digest, no `SHA256SUMS` line). Turn it on only once every source you list publishes `SHA256SUMS` (section 5).
+
+Then the checksum file, beside the APK in `out/`: `cd out && sha256sum *.apk > SHA256SUMS` (on a Mac: `shasum -a 256 *.apk > SHA256SUMS`). Names only, no paths.
 
 ## 4. Release notes
 
@@ -85,7 +89,7 @@ A Markdown file. Contents:
 
 ## 5. Publish
 
-Create the release on Forgejo (`Releases` > `New release`): tag `vX.Y.Z` on the commit you built, the notes as the body, the APK as an asset. Tag `vX.Y.Z` (or `vX.Y.Z-preview`): the updater ignores any other form of tag. Hotfixes and `-preview` tags are marked **pre-release**; the app reads pre-releases too and skips only drafts. Forgejo accepts an attachment of at most 100 MiB; the stable APK of v0.3.54 is 95.5 MiB, so watch its size and tell a contributor early if a change would push it over. Open the release page, download the APK and check its size and that it installs over the last release.
+Create the release on Forgejo (`Releases` > `New release`): tag `vX.Y.Z` on the commit you built, the notes as the body, the APK and `SHA256SUMS` as assets. Forgejo's API gives no digest of its own, so `SHA256SUMS` is what lets the app check the download's SHA-256 there (`Updater.expectedSha256`; it fetches the file at download time, so re-uploading an APK needs a new `SHA256SUMS` too: #427). Tag `vX.Y.Z` (or `vX.Y.Z-preview`): the updater ignores any other form of tag. Hotfixes and `-preview` tags are marked **pre-release**; the app reads pre-releases too and skips only drafts. Forgejo accepts an attachment of at most 100 MiB; the stable APK of v0.3.54 is 95.5 MiB, so watch its size and tell a contributor early if a change would push it over. Open the release page, download the APK and check its size and that it installs over the last release.
 
 Forgejo can serve a cached releases list for a few minutes; the app adds a cache-busting query, so it still finds the release at once ([the entry](../reference/packing.md#the-app-says-up-to-date-though-a-newer-release-is-on-giteden-emudev)).
 

@@ -174,12 +174,38 @@ void vka_perf_frame(double period_s) {
 // panel's refresh show whether the panel runs below the game's rate (vka_present.c frame_rate, DM_VK_FRAME_RATE_HOLD)
 void vka_worker_waits(uint64_t *room_ns, uint64_t *sub_ns); uint64_t vka_worker_sub_cpu(void); void mtl_stats(uint64_t *passes, uint64_t *draws);
 const char *vka_floor_state(int *pct, int *res); void vka_present_rates(int *fps, double *hz);
-static int pace_thermal(float *headroom) {   // the thermal status (-1: not available) and the headroom (NaN when the platform has none)
-    static int looked; static void *mgr; static int (*st)(void *); static float (*hr)(void *, int);
-    if (!looked) { looked = 1; void *h = dlopen("libandroid.so", RTLD_NOW); void *(*acq)(void) = h ? (void *(*)(void))dlsym(h, "AThermal_acquireManager") : NULL;
-                   if (acq) { mgr = acq(); st = (int (*)(void *))dlsym(h, "AThermal_getCurrentThermalStatus"); hr = (float (*)(void *, int))dlsym(h, "AThermal_getThermalHeadroom"); } }
-    *headroom = mgr && hr ? hr(mgr, 0) : __builtin_nanf("");
-    return mgr && st ? st(mgr) : -1;
+static void *g_th_mgr; static int (*g_th_st)(void *); static float (*g_th_hr)(void *, int);
+static pthread_once_t g_th_once = PTHREAD_ONCE_INIT;
+static void thermal_load(void) {
+    void *h = dlopen("libandroid.so", RTLD_NOW); void *(*acq)(void) = h ? (void *(*)(void))dlsym(h, "AThermal_acquireManager") : NULL;
+    if (acq) { g_th_mgr = acq(); g_th_st = (int (*)(void *))dlsym(h, "AThermal_getCurrentThermalStatus"); g_th_hr = (float (*)(void *, int))dlsym(h, "AThermal_getThermalHeadroom"); }
+}
+// The thermal headroom 10 s ahead (AThermal_getThermalHeadroom: 1.0 = the severe limit), NaN when the platform gives none. Any thread, any rate, no system call: the headroom is
+// a call into the system's thermal service, which answers NaN to calls less than a second apart, so a thread of its own ("vk-thermal", started on the first ask) reads it every
+// 2 s and the callers (the replay and completion threads: the GPU clock floor, vka_dev.c floor_top; the pace line) take its last answer. A NaN keeps the last real value for
+// 30 s (a call refused as too frequent: another part of the process asking too)
+static _Atomic uint64_t g_th_good_ns; static _Atomic float g_th_last = __builtin_nanf("");
+static void *thermal_main(void *a) {
+    (void)a; pthread_setname_np(pthread_self(), "vk-thermal");
+    for (;;) {
+        float h = g_th_hr(g_th_mgr, 10);
+        if (h == h) { atomic_store(&g_th_last, h); atomic_store(&g_th_good_ns, now_ns()); }
+        struct timespec ts = {2, 0}; nanosleep(&ts, NULL);
+    }
+    return NULL;
+}
+static void thermal_start(void) {
+    pthread_once(&g_th_once, thermal_load);
+    pthread_t th; if (g_th_mgr && g_th_hr && !pthread_create(&th, NULL, thermal_main, NULL)) pthread_detach(th);
+}
+float vka_thermal_headroom(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, thermal_start);
+    uint64_t g = atomic_load(&g_th_good_ns);
+    return g && now_ns() - g < 30000000000ull ? atomic_load(&g_th_last) : __builtin_nanf("");
+}
+static int pace_thermal(float *headroom) {   // the thermal status (-1: not available) and the headroom 10 s ahead (NaN when the platform has none)
+    *headroom = vka_thermal_headroom();
+    return g_th_mgr && g_th_st ? g_th_st(g_th_mgr) : -1;
 }
 static void pace_cpu(char *b, size_t n) {   // "now/cap" MHz of each cpufreq policy
     size_t o = 0; b[0] = 0;

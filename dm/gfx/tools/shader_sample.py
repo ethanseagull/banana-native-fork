@@ -286,7 +286,7 @@ def accept(shaders, old_version, version, abi, chain, record):
     shutil.rmtree(tmp, ignore_errors=True); tmp.mkdir(parents=True)
     try:
         restamp_copy(src / 'dmsh_vk.lib', tmp / 'dmsh_vk.lib', version, abi, chain)
-        if (src / 'inputs.tsv').is_file(): shutil.copy2(src / 'inputs.tsv', tmp / 'inputs.tsv')
+        if (src / 'inputs.tsv').is_file(): shutil.copyfile(src / 'inputs.tsv', tmp / 'inputs.tsv')   # the bytes only: copy2's utime / chmod fail on exFAT under Android's FUSE (issue #360)
         (tmp / KEEP_FILE).write_text(json.dumps(record, sort_keys=True) + '\n')
         if want.is_dir() and not any(want.iterdir()): want.rmdir()
         os.rename(tmp, want)

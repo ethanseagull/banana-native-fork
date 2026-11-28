@@ -454,6 +454,27 @@ def swap_in(out, m, key):
     tmp = out / f'{m}.android.key.tmp'; write_lf(tmp, key + '\n'); os.replace(tmp, out / f'{m}.android.key')
 
 
+def rewrite_check(out, m):
+    """dm/tools/check_rewrite.py on module m just rewritten into staging(out, m), before swap_in: stray x18 or thread-register uses, tpidrro_el0 read by a stub
+    (the v0.3.44 crash at boot, #481), x18 counter gates. Its findings go to rewrite_<m>.log and a summary to the output. DM_REWRITE_CHECK: strict stops the pack
+    on an error, off skips the check; by default (warn) the pack goes on, because the check is new and not yet run on every shipped game's modules"""
+    mode = os.environ.get('DM_REWRITE_CHECK', 'warn')
+    if mode == 'off': return
+    sys.path.insert(0, str(REPO / 'dm/tools'))
+    import check_rewrite
+    try: r = check_rewrite.check(str(staging(out, m)), m)
+    except (OSError, ValueError) as e:
+        print(f'  {m}: [RED] rewrite check could not read the output: {e}', flush=True)
+        if mode == 'strict': raise Error(f'rewrite check on {m}: {e}') from e
+        return
+    with open(out / f'rewrite_{m}.log', 'a', encoding='utf-8') as log:
+        for f in r.findings: log.write(('[RED] ' if f.severity == 'error' else '') + f'rewrite check {f}\n')
+        log.write(f'rewrite check {check_rewrite.summary(r)}\n')
+    if r.findings: print(f'  {m}: {"[RED] " if r.errors else ""}rewrite check: {check_rewrite.summary(r)} (rewrite_{m}.log)', flush=True)
+    if mode == 'strict' and r.errors:
+        raise Error(f'rewrite check on {m}: ' + '; '.join(map(str, r.errors[:5])) + (f' and {len(r.errors) - 5} more' if len(r.errors) > 5 else ''))
+
+
 def rewriter_src(src, out, m):
     """The file patch_nso.py reads for module m: src itself, or for a module in a NUP package (`game.nup:update/<v>/exefs/main`) a copy in the pack's
     .nup-src/<module>/ under the module's own name. The rewriter then reads a plain file, so its files (REWRITER, rewrite_key) are the same for a NUP
@@ -497,6 +518,7 @@ def rewrite(py, srcs, out, jobs, g, in_process=False):
             if rc:
                 tail = (out / f'rewrite_{m}.log').read_text(errors='replace').splitlines()[-20:]
                 raise Error(f'patch_nso.py exit code {rc} on {m}:\n' + '\n'.join(tail))
+            rewrite_check(out, m)
             swap_in(out, m, key)
             base += width
             print(f'  {m}: done ({time.monotonic() - t0:.1f} s)', flush=True)
@@ -518,6 +540,7 @@ def rewrite(py, srcs, out, jobs, g, in_process=False):
                 if p.returncode:
                     tail = (out / f'rewrite_{m}.log').read_text(errors='replace').splitlines()[-20:]
                     raise Error(f'patch_nso.py exit code {p.returncode} on {m}:\n' + '\n'.join(tail))
+                rewrite_check(out, m)
                 swap_in(out, m, todo[m][1])
                 print(f'  {m}: done', flush=True)
             if procs: time.sleep(0.2)

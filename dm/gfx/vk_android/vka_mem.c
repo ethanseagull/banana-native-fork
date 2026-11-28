@@ -750,6 +750,15 @@ void *vka_mem_mapped(size_t n) {
     return p;
 }
 
+// Whether pool memory is placed over any of [lo, hi): hle_svc.c MapMemory keeps a source's pages when one is (its zero pages would no longer be the GPU's)
+int dm_gfx_guest_busy(uintptr_t lo, uintptr_t hi) {
+    if (!vka_ok() || hi <= lo) return 0;
+    pthread_rwlock_rdlock(&g_rw);
+    int k = sg_find(lo); if (k < 0 || g_sg[k].hi <= lo) k++;
+    int busy = k < g_nsg && g_sg[k].lo < hi;
+    pthread_rwlock_unlock(&g_rw);
+    return busy;
+}
 // The host gives [lo, hi) back (heap shrink, UnmapPhysicalMemory). Pools live there are a game error: their segments are given back first (logged), then the host's own release runs
 static void lazy_release_note(uintptr_t lo, uintptr_t hi);
 int vka_mem_release(uintptr_t lo, uintptr_t hi) {

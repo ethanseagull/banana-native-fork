@@ -41,6 +41,11 @@ app_pool	0x240000000
 sys_resource	0x0
 # nninitStartup asks for pool - used memory and does not check the answer; the rewritten modules take 82 MB, more than the default 64 MB SetHeapSize checks the request against
 mem_used	0x5600000
+# Android, devices of 12 GB or less only: memory pools of 256 MiB or more placed by parts (its pools are 3,500 / 500 / 400 / 332 / 332 / 256 MiB; at the default 1024 only the
+# first is). On an 8 GB Retroid Pocket Duo Lite Plus (Adreno 722, Turnip, RAM saver Strong) loading a save reached the game in 3 of 10 cold starts at 1024, 0 of 1 at 512 (the
+# 500 MiB pool still whole) and 13 of 13 at 256, with MemAvailable in game about 520 → 1,100 MiB (Forgejo #699, a player's measurement with DM_VK_PLACE_PART_MB). DM_VK_LOW_RAM=0
+# turns it off, =1 applies it on any device
+low_ram_place_part_mb	256
 
 # ---- Render size ----
 # KTGL's dynamic resolution: a table of 34 sizes at main+0x2849658 (u32 widths, then heights: level 0 = 960x540 up by 32x18 to level 30 = 1920x1080, then 1440p, 4K, 8K) and

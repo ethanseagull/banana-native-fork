@@ -51,6 +51,31 @@ class Spill(unittest.TestCase):
             with ss.pool(2, None, {}, {}) as ex: got = ss.pooled(ex, jobs, 1)
         self.assertEqual(got, want)
 
+    def test_initargs_through_a_file(self):   # the initializer's arguments (the borrowed type trees) through a file where workers are not forked, removed after the pool (issue #482)
+        import multiprocessing
+        if multiprocessing.get_start_method() == 'fork': self.skipTest('workers are forked here: their arguments are not pickled')
+        jobs = [(str(REPO / 'README.md'), 'README.md')]
+        trees = {('t', i): b'x' * 64 for i in range(64)}
+        # (the system's temporary folder: multiprocessing keeps the forkserver's socket there, so a folder of this test's would be removed under a later pool)
+        with mock.patch.dict(os.environ, {'DM_GAME': '01007BB017812000'}), mock.patch.object(ss, 'SPILL', 0), contextlib.redirect_stdout(io.StringIO()):
+            with ss.pool(1, None, trees, {}) as ex: want = ss.pooled(ex, jobs, 1)
+            p = ss.pool(2, None, trees, {})
+            self.assertIsInstance(p, ss.SpilledPool)
+            self.assertTrue(os.path.isfile(p.path))
+            with p as ex: got = ss.pooled(ex, jobs, 1)
+        self.assertEqual(got, want)
+        self.assertFalse(os.path.exists(p.path))
+
+    def test_init_file_sets_the_globals(self):   # what each worker runs: the arguments read back from the file
+        path = os.path.join(self.tmp, 'init.pkl')
+        with open(path, 'wb') as f: __import__('pickle').dump(({'c': 1}, {('t', 1): b'tree'}, {7: b'dict'}), f)
+        saved = (ss.COMMON, ss.TREES, ss.ZDICTS, ss.LARGE_LOCK)
+        try:
+            ss._pool_init_file(path, None)
+            self.assertEqual((ss.COMMON, ss.TREES, ss.ZDICTS), ({'c': 1}, {('t', 1): b'tree'}, {7: b'dict'}))
+        finally:
+            ss.COMMON, ss.TREES, ss.ZDICTS, ss.LARGE_LOCK = saved
+
 
 if __name__ == '__main__':
     unittest.main()

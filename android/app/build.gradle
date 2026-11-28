@@ -25,6 +25,11 @@ if (nxApp && nxPlay) throw new GradleException('nxApp and nxPlay build different
 def nxMovedTo = providers.gradleProperty('nxMovedTo').getOrElse('')
 if (nxMovedTo && !(nxMovedTo ==~ /https:\/\/[^\s"\\]+/)) throw new GradleException("nxMovedTo must be an https URL without spaces, quotes or backslashes, not $nxMovedTo")
 def nxLive = providers.gradleProperty('nxLive').getOrElse('false') == 'true'
+// The in-app updater's release sources (UpdateCheck.sources: "github:owner/name,forgejo:host/owner/name"): a fork names its own; empty asks UpdateCheck.SOURCES.
+// -PnxUpdateRequireHash=true refuses a release whose APK has neither an API digest nor a line in a SHA256SUMS asset (Updater.expectedSha256)
+def nxUpdateSources = providers.gradleProperty('nxUpdateSources').getOrElse('')
+if (!(nxUpdateSources ==~ /[A-Za-z0-9.:\/,_-]*/)) throw new GradleException("nxUpdateSources has a character a source list cannot: $nxUpdateSources")
+def nxUpdateRequireHash = providers.gradleProperty('nxUpdateRequireHash').getOrElse('false') == 'true'
 if (nxLive && (nxPlay || nxApp)) throw new GradleException('nxLive builds the release app: give neither nxPlay nor nxApp')
 def nxVersion = providers.gradleProperty('nxVersion').getOrElse('0.1-bringup')
 // -PnxReleaseKind=major|hotfix|critical|preview says which kind of release this build is (the release notes' "Update type" line; preview for a vX.Y.Z-preview tag). The launcher shows a
@@ -275,6 +280,8 @@ android {
         // the older VK chains whose libraries are kept as this chain's without a sampled check (dm/gfx/vk_android/vka_known_transitions.tsv: rows "<old>\t<new>\t<note>" whose new is this chain)
         buildConfigField 'String', 'NX_KNOWN_FROM', "\"${knownFrom()}\""
         buildConfigField 'String', 'NX_PACK_ENGINE', "\"$nxPackEngine\""
+        buildConfigField 'String', 'NX_UPDATE_SOURCES', "\"$nxUpdateSources\""
+        buildConfigField 'boolean', 'NX_UPDATE_REQUIRE_HASH', "$nxUpdateRequireHash"
         // The DM_ switches some part of this build reads (docs/env_switches.tsv, which dm/tools/env_switches.py keeps current), space-separated: a user line naming
         // another DM_ variable gets a [RED] line in the game's log (Readiness.unknownSwitches; GitHub #40 had DM_VK_PS0_ASYNC, a zero for the O)
         buildConfigField 'String', 'NX_ENV_SWITCHES', "\"${new File(repo, 'docs/env_switches.tsv').readLines().drop(1).collect { it.split('\t')[0].trim() }.findAll { it ==~ /DM_[A-Z0-9_]+/ }.join(' ')}\""

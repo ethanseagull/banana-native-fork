@@ -52,7 +52,32 @@ static void fixture(int i) {
 static void load(int i) { assert(h_ro_LoadModule(&handles[i - 1], raw[i - 1], NULL, 32, 1) == 0); }
 static void unload(int i) { h_ro_UnloadModule(&handles[i - 1]); assert(!g_mod[i].loaded); }
 
+// map_image's placement of a module file (image_place): every byte as in the file, the whole pages of read-only data past the text's seal mapped from the file (the
+// return value), a write there copied to this process only, and DM_MODULE_FILEMAP=0 or no read-only data reading it all
+static void file_placement(void) {
+    long pg = sysconf(_SC_PAGESIZE); size_t n = 5 * (size_t)pg;
+    char path[] = "/tmp/t_nro_placeXXXXXX"; int fd = mkstemp(path); assert(fd >= 0);
+    uint8_t *img = malloc(n); assert(img); for (size_t i = 0; i < n; i++) img[i] = (uint8_t)(i * 7 + 3);
+    assert(write(fd, img, n) == (ssize_t)n);
+    module_t m = {0}; strlcpy(m.name, "place", sizeof m.name);
+    m.ro_off = (uint64_t)pg + 100; m.data_off = 4 * (uint64_t)pg + 5;   // read-only data from inside page 1 to inside page 4: pages 2 and 3 are whole
+    for (int pass = 0; pass < 3; pass++) {
+        if (pass == 1) setenv("DM_MODULE_FILEMAP", "0", 1);
+        if (pass == 2) { unsetenv("DM_MODULE_FILEMAP"); m.ro_off = 0; }
+        uint8_t *b = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); assert(b != MAP_FAILED);
+        uint64_t mapped = image_place(&m, fd, path, b, n, (uint64_t)pg, n);
+        assert(mapped == (pass ? 0 : 2 * (uint64_t)pg));
+        assert(!memcmp(b, img, n));
+        b[2 * pg] ^= 0xff;   // a write: this process's copy only
+        uint8_t c; assert(pread(fd, &c, 1, 2 * pg) == 1 && c == img[2 * pg]);
+        munmap(b, n);
+    }
+    close(fd); unlink(path); free(img);
+    puts("module file placement (read-only data from the file, the rest read): OK");
+}
+
 int main(void) {
+    file_placement();
     FILE *manifest = tmpfile(); assert(manifest);
     fputs("# NRO manifest\n\nrefused 00 128\n", manifest);
     for (int i = 0; i < 1432; i++) fprintf(manifest, "nro%d 00 128\n", i);
