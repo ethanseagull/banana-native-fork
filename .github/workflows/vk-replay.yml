@@ -1,0 +1,30 @@
+# The Vulkan replay (dm/gfx/vk_android) on a software GPU, without a phone: the aarch64 Linux host (linux/) built natively on an arm64 runner and run against
+# Mesa's lavapipe with the Khronos validation layer. Probe: what lavapipe offers on the runner (the replay needs VK_EXT_map_memory_placed, vka_dev.c)
+name: vk-replay
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  probe:
+    name: lavapipe on arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Mesa, the Vulkan tools and the validation layer
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mesa-vulkan-drivers vulkan-tools vulkan-validationlayers > /dev/null
+      - name: What lavapipe offers
+        run: |
+          uname -m; dpkg -l mesa-vulkan-drivers | tail -1
+          vulkaninfo --summary 2>&1 | head -60
+          for e in VK_EXT_map_memory_placed VK_KHR_buffer_device_address VK_EXT_descriptor_indexing VK_KHR_timeline_semaphore VK_EXT_graphics_pipeline_library VK_EXT_mesh_shader VK_KHR_dynamic_rendering; do
+            printf '%-36s %s\n' "$e" "$(vulkaninfo 2>/dev/null | grep -c "$e")"
+          done
+          vulkaninfo 2>/dev/null | grep -iE "memoryMapPlaced|memoryMapRangePlaced|memoryUnmapReserve|minPlacedMemoryMapAlignment"
