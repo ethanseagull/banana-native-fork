@@ -88,7 +88,7 @@ def zstd():
     """The zstd module: compression.zstd (Python 3.14), else backports.zstd (the same API)"""
     try: from compression import zstd as z
     except ImportError:
-        try: from backports import zstd as z
+        try: from backports import zstd as z  # pyright: ignore[reportMissingImports]  (optional: backports.zstd before Python 3.14)
         except ImportError: raise Error(f'Python {sys.version_info[0]}.{sys.version_info[1]} has no compression.zstd (3.14+): a .nup with zstd files needs it, '
                                         'or pip install backports.zstd') from None
     return z

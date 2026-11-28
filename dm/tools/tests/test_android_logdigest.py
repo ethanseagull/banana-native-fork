@@ -131,7 +131,7 @@ class LauncherDigest(unittest.TestCase):
         lines += ['title_key = 0123456789abcdef0123456789abcdef', '[dm] [RED] ' + 'long line ' * 40, '[dm] [RED] naïve ünïcode ' + 'é' * 300]
         py, _ = self.same(lines, RUN, 1, 0)
         self.assertIn('  +7 more groups', py['-- [RED] / error lines'])
-        self.assertNotIn('0123456789abcdef', ''.join(sum(py.values(), [])))
+        self.assertNotIn('0123456789abcdef', ''.join(s for v in py.values() for s in v))
 
     def test_long_log_tail(self):
         """a log longer than the part read: the launcher reads its end and numbers its lines from the file's start"""

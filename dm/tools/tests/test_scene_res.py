@@ -18,7 +18,7 @@ import game   # noqa: E402
 
 try: from compression import zstd
 except ImportError:
-    try: from backports import zstd
+    try: from backports import zstd  # pyright: ignore[reportMissingImports]  (optional: backports.zstd before Python 3.14)
     except ImportError: zstd = None
 
 PACK = 'Pack/Bootup.Test.pack.zs'

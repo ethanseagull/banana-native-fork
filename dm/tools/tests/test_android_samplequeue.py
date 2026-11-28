@@ -90,7 +90,6 @@ class Wiring(unittest.TestCase):
         self.assertTrue((REPO / 'dm/gfx/vk_android/vka_known_transitions.tsv').is_file())
 
     def test_the_chain_is_untouched(self):
-        import hashlib
         r = subprocess.run(['python3', str(REPO / 'dm/gfx/tools/vk_android_build.py'), '--digest'], capture_output=True, text=True)
         self.assertEqual(r.stdout.strip(), '6eaa66f9f1e4')
 

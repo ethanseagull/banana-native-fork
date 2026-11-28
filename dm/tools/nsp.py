@@ -201,7 +201,7 @@ class Nsp:
                     need(digest(nname) == chash and digest(nname)[:16] == cid, f'{nname}: its content does not match its name and record')
                 nctype, ntid, nsecs = self._nca(*self.entries[nname], nname)
                 need(ntid == tid, f'{nname}: program ID {ntid:016X}, the record\'s is {tid:016X}')
-                def add(prefix, tree):
+                def add(prefix, tree, files=files):
                     for p, v in tree.items():
                         key = f'{prefix}/{p}'
                         need(key not in files, f'{key} twice')

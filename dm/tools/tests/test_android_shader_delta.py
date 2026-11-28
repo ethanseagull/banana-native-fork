@@ -108,9 +108,8 @@ class EntryHash(unittest.TestCase):
         write_lib(self.tmp / 'A.lib', '111111111111', shaders=[('00000000000000aa', [spirv(400, 1)], b'')])
         L = delta.Library(str(self.tmp / 'A.lib')); good = L.hash_of(0, zstd)[1]
         off, size, stored, *_ = delta.MOD.unpack_from(L.m, L.mo); L.close()
-        outcomes = set()
+        outcomes = set(); d = bytearray((self.tmp / 'A.lib').read_bytes())
         for at in range(stored):
-            d = bytearray((self.tmp / 'A.lib').read_bytes()) if at == 0 else d
             d0 = bytes(d); d[L.blob_off + off + at] ^= 0x5a; (self.tmp / 'B.lib').write_bytes(bytes(d)); d = bytearray(d0)
             L2 = delta.Library(str(self.tmp / 'B.lib'))
             try: outcomes.add('other hash' if L2.hash_of(0, zstd)[1] != good else 'SAME')

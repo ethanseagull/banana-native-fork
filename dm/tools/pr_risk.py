@@ -67,7 +67,7 @@ def parse(diff):
         elif l.startswith('Binary files ') and cur: added[cur].append((0, '(binary file)'))
         elif l.startswith('@@'):
             m = re.match(r'@@ -\S+ \+(\d+)', l); n = int(m.group(1)) if m else 0
-        elif l.startswith('+++') or l.startswith('---'): continue
+        elif l.startswith(('+++', '---')): continue
         elif l.startswith('+') and cur is not None: added[cur].append((n, l[1:])); n += 1
         elif l.startswith(' '): n += 1
     return added, paths
