@@ -36,7 +36,7 @@ def cross(spv, msl):
     """spirv-cross as dmsh_build runs it: MSL 3.1 for a module with image atomics, which must come out as native texture atomics"""
     subprocess.run([str(SPIRV_CROSS), *atomic.cross_args(XC, str(spv)), str(spv), '--output', str(msl)], check=True)
     source = atomic.check_msl(msl.read_text())
-    assert '.atomic_fetch_' in source and 'access::read_write' in source, msl
+    assert ('.atomic_fetch_' in source or re.search(r'<ulong, access::read_write>.*\.atomic_(max|min)\(', source, re.S)) and 'access::read_write' in source, msl
     return source
 
 
@@ -103,12 +103,27 @@ def instructions(path):
     return result
 
 
+def buffer_image_bias(defs, coord_id):
+    """A buffer image's coordinate as the translator moves it (TranslationFlags.MetalBufferImageBias; Instructions.cs BiasBufferImageCoordinate): s32(before ? c : c + bias),
+    before = c + bias < bias (unsigned), bias a u32 of the offset table (Constants.NxBufferImageBiasBank). Checks that dataflow and returns the constant c"""
+    op, cast = defs[coord_id]; assert op == 124  # OpBitcast to s32
+    op, select = defs[cast[2]]; assert op == 169  # OpSelect(before, c, moved)
+    op, before = defs[select[2]]; assert op == 176  # OpULessThan(moved, bias)
+    op, original = defs[select[3]]; assert op == 124
+    op, moved = defs[select[4]]; assert op == 128 and moved[2] == select[3]  # OpIAdd(c, bias)
+    assert before[2] == select[4] and before[3] == moved[3]
+    op, load = defs[moved[3]]; assert op == 61  # the bias: a load of the table
+    op, chain = defs[load[2]]; assert op == 65 and len(chain) == 6  # OpAccessChain table, 0, index / 4, index % 4
+    op, constant = defs[original[2]]; assert op == 43
+    return constant[2]
+
+
 def check_coordinate_guard(ops, expected):
     """Verify actual emitted dataflow, not merely a guard-opcode census."""
     defs, blocks, predecessors, branches, pointers = {}, {}, {}, [], []
     current = None
     for op, args in ops:
-        if op in (43, 80, 124, 61, 104, 176, 155, 60): defs[args[1]] = (op, args)
+        if op in (43, 80, 124, 61, 104, 176, 155, 60, 65, 128, 169): defs[args[1]] = (op, args)
         if op == 248:
             current = args[0]; blocks[current] = []; predecessors.setdefault(current, set())
         if current is not None: blocks[current].append((op, args))
@@ -121,8 +136,8 @@ def check_coordinate_guard(ops, expected):
     pointer_block, pointer = pointers[0]
     coord_id = pointer[3]
     op, coord = defs[coord_id]
-    if len(expected) == 1:  # Native texture-buffer indexing keeps a scalar coordinate.
-        assert op == 43 and coord[2] == (expected[0] & 0xffffffff)
+    if len(expected) == 1:  # Native texture-buffer indexing keeps a scalar coordinate, moved by the image's offset (buffer_image_bias)
+        assert buffer_image_bias(defs, coord_id) == (expected[0] & 0xffffffff)
     else:
         assert op == 80
         assert tuple(defs[c][1][2] for c in coord[2:]) == tuple(v & 0xffffffff for v in expected)
@@ -390,7 +405,18 @@ class Compiler(unittest.TestCase):
                         msl = work / (key + '.metal')
                         cross(spv, msl)
                         self.compile_metal(msl, work, key)
-                    else:  # U64, S64, descriptor-sized64, float and half2.
+                    elif size == 2:  # U64: a max with no result is Metal's 64-bit texture atomic (dmsh_atomic.wide_atomics); every other form is refused (PR #1801)
+                        if result.returncode == 0:
+                            # Universal SPIR-V, not Vulkan: the 32-bit atomic pair on the rg32ui texel is a marker for the Metal rewrite, which Vulkan's
+                            # texel-pointer format rule (R32 / R64 only) refuses; it never reaches a Vulkan driver.
+                            subprocess.run(['spirv-val', '--target-env', 'spv1.3', str(spv)], check=True)
+                            msl = work / (key + '.metal')
+                            self.assertIn('texture2d_array<ulong, access::read_write>', cross(spv, msl))
+                            self.compile_metal(msl, work, key)
+                        else:  # Maxwell's SURED (InstEmitSurface.EmitSured) keeps the 32-bit gate; SUATOM forms other than a max / min with no result name the 64-bit rule
+                            self.assertRegex(result.stderr, 'Metal 64-bit image atomics|require a 32-bit integer source size')
+                            self.assertFalse(spv.exists())
+                    else:  # S64, descriptor-sized64, float and half2.
                         self.assertNotEqual(result.returncode, 0, key)
                         self.assertIn('require a 32-bit integer source size', result.stderr)
                         self.assertFalse(spv.exists())
