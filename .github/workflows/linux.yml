@@ -126,10 +126,10 @@ jobs:
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "cmake;3.22.1" "platforms;android-36" "build-tools;36.0.0" > /dev/null'
       - name: Build
         working-directory: android/app
-        env:
-          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
-        run: ./gradlew --no-daemon -PnxPackEngine=fake apk
-      - name: APK checksum (SHA256SUMS, the file a release carries for the updater: UpdateCheck.SUMS)
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"   # the runner image's JDK 17 (build.gradle targets Java 17); the env context does not hold runner variables
+          ./gradlew --no-daemon -PnxPackEngine=fake apk
+      - name: APK checksum (SHA256SUMS, the file a release carries for the updater, UpdateCheck.SUMS)
         working-directory: android/app/out
         run: |
           ls -l
