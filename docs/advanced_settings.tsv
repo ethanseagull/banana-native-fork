@@ -589,8 +589,13 @@ DM_VK_HANG_S	developer	Graphics			text			both
 DM_VK_HOOKDIR	developer	Diagnostics			text			both							
 DM_VK_HOSTMEM	developer	Diagnostics			text			both							
 DM_VK_IMGMEM	developer	Memory			text			both							
+DM_VK_IMG_AGE	developer	Memory			text			both							
+DM_VK_IMG_DEFICIT	developer	Memory			text			both							
 DM_VK_IMG_DIAG	developer	Diagnostics			text			both							
+DM_VK_IMG_GPU_AVAIL_MB	developer	Memory			text			both							
+DM_VK_IMG_HOLD	developer	Memory			text			both							
 DM_VK_IMG_LIMIT_MB	advanced	Memory	Texture cache limit	the game is killed for memory (lower it) or textures keep reloading (raise it)	number	512..8192 MiB|1024,2048,3072,4096	Measured from free memory	both	Too high a limit lets Android kill the game.						
+DM_VK_IMG_PARK	developer	Memory			text			both							
 DM_VK_IMG_PSI	advanced	Memory	Memory pressure guard	textures reload and stutter although the phone has free memory (Off gives the older behaviour)	toggle	Off=0;On=1	On: the texture cache shrinks when Android stalls on memory	both							
 DM_VK_IMG_PSI_EASE	developer	Diagnostics			text			both							
 DM_VK_IMG_PSI_HOLD	developer	Diagnostics			text			both							
@@ -598,6 +603,8 @@ DM_VK_IMG_PSI_SHRINK	developer	Diagnostics			text			both
 DM_VK_IMG_RESERVE_MB	developer	Memory			text			both							
 DM_VK_IMG_RETYPE	developer	Memory			text			both							
 DM_VK_IMG_SPV	internal	Diagnostics			text			both						test harness	
+DM_VK_IMG_SUPERSEDE	developer	Memory			text			both							
+DM_VK_IMG_UPDATE_MS	developer	Memory			text			both							
 DM_VK_IMG_UPGRADE	developer	Memory			text			both							
 DM_VK_IND_PEEK	developer	Diagnostics			text			both							
 DM_VK_IND_PEEK_LINES	developer	Diagnostics			text			both							
