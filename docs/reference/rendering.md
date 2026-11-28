@@ -1863,6 +1863,21 @@ The slot is freed by the waiter when the compile finished in time, else by the c
 - **Open:** the cause, in Turnip or in the layer. Not tried on other Adreno GPUs or other Mesa versions.
 - **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md) 1.8.0, aarch64 Linux build of the host on an AYN Odin 2 Pro (12 GB RAM, 2026-11-15).
 
+### A device without surface extensions enabled VK_KHR_swapchain
+
+- **Symptom:** with the validation layer (`DM_VK_VALIDATE=1`), `VUID-vkCreateDevice-ppEnabledExtensionNames-01387`: `Missing extension required by the device extension VK_KHR_swapchain: VK_KHR_surface`. Seen on the aarch64 Linux host with no window (`NX_HEADLESS=1`).
+- **Cause:** `vka_dev.c` enabled `VK_KHR_swapchain` whenever the device offered it, but the instance enables the surface extensions only when a window can be made; headless, it has none, and `VK_KHR_swapchain` requires `VK_KHR_surface`.
+- **Fix:** the swapchain is enabled only with the instance's surface extensions (`V.has_android_surface`). Android always has them, so it is unchanged; a headless run logs `[RED] vk: no VK_KHR_swapchain: nothing is presented`, as before.
+- **Found on:** no game: the Vulkan selftest on lavapipe (Mesa 25.2.8) in CI (`.github/workflows/vk-replay.yml`, 2026-11-28).
+
+### lavapipe crashes after the exported-memory alias probe
+
+- **Symptom:** on lavapipe (Mesa 25.2.8, arm64), the host ends with SIGSEGV at start, inside `libvulkan_lvp.so`, called from `vka_fd_destroy` in `vka_fd_probe` (`vka_fd_alias.h`), right after the probe found `failed bidirectional fixed alias and mprotect`.
+- **Cause:** not found. The probe exports a 64 KiB allocation as an opaque fd, maps the fd at a reserved address and checks that writes go both ways; on lavapipe they do not, and the crash comes as the probe frees the allocation (`vkFreeMemory`, after the fd is closed and the memory unmapped).
+- **Fix:** none in the host yet. The CI runs set `DM_VK_FD_ALIAS=0`, which skips the probe; lavapipe then runs without placed maps.
+- **Open:** whether the cause is lavapipe's (an exported allocation freed after its fd is closed) or the probe's order of release, and whether a phone driver that fails the probe can crash the same way.
+- **Found on:** no game: the Vulkan selftest on lavapipe in CI (`.github/workflows/vk-replay.yml`, 2026-11-28).
+
 ### NVN2 draws with 32 vertex attributes (Android)
 
 - **Symptom:** `[RED] BindVertexAttribState n=32` (logged 11,786 times in 50 s) and a black frame on Android.
