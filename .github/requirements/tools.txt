@@ -1,0 +1,7 @@
+# The tool tests' packages on Linux and Windows (.github/workflows/linux.yml), pinned so a new release does not change what the tests see.
+# unicorn runs the rewriter's stubs (test_x18_select, test_x18_casp, test_x18_sysreg): without it those classes are skipped, which is how the v0.3.44 x18 crash
+# (#481) passed the macOS job (tests.yml installs lz4, capstone and fonttools only). linux.yml fails when they skip.
+lz4==4.4.5
+capstone==5.0.9
+fonttools==4.67.0
+unicorn==2.1.4

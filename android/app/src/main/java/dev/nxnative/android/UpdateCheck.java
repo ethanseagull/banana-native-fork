@@ -46,19 +46,94 @@ final class UpdateCheck {
     }
 
     /** The Forgejo mirror's releases of owner/name (Gitea's API) */
-    static Source forgejo(String repo) {
-        return new Source(FORGEJO_HOST, "https://" + FORGEJO_HOST + "/api/v1/repos/" + repo + "/releases?limit=10", "application/json",
-                "https://" + FORGEJO_HOST + "/" + repo + "/releases", FORGEJO_HOST);
+    static Source forgejo(String repo) { return forgejo(FORGEJO_HOST, repo); }
+
+    /** A Forgejo or Gitea instance's releases of owner/name (Codeberg, a self-hosted forge): its API and assets on that host */
+    static Source forgejo(String host, String repo) {
+        return new Source(host, "https://" + host + "/api/v1/repos/" + repo + "/releases?limit=10", "application/json",
+                "https://" + host + "/" + repo + "/releases", host);
     }
 
     static final String REPO = "moceure/BananaNative";
+
+    /** The sources of SOURCES in the form sources() reads */
+    static final String DEFAULT_SOURCES = "github:" + REPO + ",forgejo:" + FORGEJO_HOST + "/" + REPO;
+
+    private static final Pattern OWNER_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}");
+    private static final Pattern HOST = Pattern.compile("(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]");
+
+    /**
+     * Release sources from a list, in order: comma-separated entries "github:owner/name" or "forgejo:host/owner/name" (Forgejo or Gitea's API on that host,
+     * over https). A fork names its own (build.gradle -PnxUpdateSources, BuildConfig.NX_UPDATE_SOURCES) without changing code. IllegalArgumentException for
+     * an entry that is not one of these, an owner/name that is not one, or a host that is not a lower-case DNS name (no IP, port or user part)
+     */
+    static List<Source> sources(String spec) {
+        if (spec == null || spec.trim().isEmpty()) throw new IllegalArgumentException("no release source");
+        List<Source> out = new ArrayList<>();
+        for (String raw : spec.split(",", -1)) {   // -1: an empty entry ("a,", "a,,b") is refused, not dropped
+            String e = raw.trim();
+            int c = e.indexOf(':');
+            String kind = c < 0 ? "" : e.substring(0, c).trim().toLowerCase(Locale.ROOT), rest = c < 0 ? "" : e.substring(c + 1).trim();
+            if (kind.equals("github") && OWNER_NAME.matcher(rest).matches()) out.add(github(rest));
+            else if (kind.equals("forgejo") && rest.indexOf('/') > 0 && HOST.matcher(rest.substring(0, rest.indexOf('/'))).matches()
+                    && OWNER_NAME.matcher(rest.substring(rest.indexOf('/') + 1)).matches()) out.add(forgejo(rest.substring(0, rest.indexOf('/')), rest.substring(rest.indexOf('/') + 1)));
+            else throw new IllegalArgumentException("not a release source: " + e);
+        }
+        return out;
+    }
 
     /**
      * Every source the release app asks, in order. The same release is published on each; all are asked and the highest version wins, so a source that is down
      * or behind never hides a newer release, and on a tie the earlier source is taken. GitHub first (its digest lets the download be checked by SHA-256);
      * git.eden-emu.dev since GitHub suspended the moceure account (2026-11-08), so an app keeps finding updates while either one is unreachable.
+     * A build with -PnxUpdateSources asks those instead (Updater.sources).
      */
-    static final List<Source> SOURCES = Arrays.asList(github(REPO), forgejo(REPO));
+    static final List<Source> SOURCES = sources(DEFAULT_SOURCES);
+
+    /**
+     * The checksum file a release may carry beside its APK: sha256sum's output ("&lt;64 hex&gt;  &lt;file name&gt;", a '*' before the name in binary mode, a path
+     * allowed: its last part counts). A Forgejo API gives no digest; with this file the download is checked by SHA-256 on every source (Updater.fetch)
+     */
+    static final String SUMS = "SHA256SUMS";
+
+    /** The release's SUMS asset on its source's asset hosts, or null */
+    static Asset sumsAsset(Release r) {
+        if (r == null || r.assets == null) return null;
+        for (Asset a : r.assets) if (a != null && SUMS.equals(a.name) && allowedAsset(a.url, r.source)) return a;
+        return null;
+    }
+
+    /**
+     * The SHA-256 SUMS text gives for the file name (lower-case hex), null when it does not list it, BAD_DIGEST when it lists it with two different values.
+     * Lines that are not "hex name" are ignored
+     */
+    static String sumFor(String sums, String name) {
+        if (sums == null || name == null) return null;
+        String found = null;
+        for (String line : sums.split("\\r?\\n")) {
+            String t = line.trim();
+            int sp = t.indexOf(' ');
+            if (sp != 64 || !HEX.matcher(t.substring(0, 64)).matches()) continue;
+            String f = t.substring(64).trim();
+            if (f.startsWith("*")) f = f.substring(1);
+            f = f.substring(f.lastIndexOf('/') + 1);
+            if (!f.equals(name)) continue;
+            String h = t.substring(0, 64).toLowerCase(Locale.ROOT);
+            if (found != null && !found.equals(h)) return BAD_DIGEST;
+            found = h;
+        }
+        return found;
+    }
+
+    /**
+     * The SHA-256 a download is checked against: the API's digest (api) and the SUMS file's (sums), each lower-case hex or null. Both given: they must be the
+     * same. IllegalStateException when they differ or either is BAD_DIGEST; null when neither is given (Updater then refuses only with NX_UPDATE_REQUIRE_HASH)
+     */
+    static String expected(String api, String sums) {
+        if (BAD_DIGEST.equals(api) || BAD_DIGEST.equals(sums)) throw new IllegalStateException("a malformed SHA-256 in the release");
+        if (api != null && sums != null && !api.equals(sums)) throw new IllegalStateException("the release's digest and its " + SUMS + " differ");
+        return api != null ? api : sums;
+    }
 
     /** One release: tag_name, draft, prerelease, body and its assets, and the source that listed it */
     static final class Release {
@@ -137,7 +212,9 @@ final class UpdateCheck {
     /** The update the popup offers: the release, its version and its APK */
     static final class Update {
         final Release release; final int[] version; final Asset apk; final String sha256;   // sha256: lower-case hex, null when the asset has no digest
-        Update(Release r, int[] v, Asset a, String sha256) { release = r; version = v; apk = a; this.sha256 = sha256; }
+        final Asset sums;   // the release's SUMS file (sumsAsset), null when it has none
+        Update(Release r, int[] v, Asset a, String sha256) { this(r, v, a, sha256, sumsAsset(r)); }
+        Update(Release r, int[] v, Asset a, String sha256, Asset sums) { release = r; version = v; apk = a; this.sha256 = sha256; this.sums = sums; }
         String tag() { return release.tag; }
         /** The version as players read it: the tag without its v ("0.3.47", "0.3.47-preview") */
         String label() { String t = release.tag.trim(); return t.startsWith("v") || t.startsWith("V") ? t.substring(1) : t; }

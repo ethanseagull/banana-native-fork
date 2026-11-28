@@ -1,0 +1,140 @@
+# Linux and Windows CI for the Android port. tests.yml runs on macOS (xcode-27) and pushes to main only, but this tree's branch is android, and nothing in it built
+# the APK or ran the rewriter's stub tests (unicorn was never installed: #481 shipped that way). This workflow covers what an Android build depends on:
+#   tool-tests   every dm/tools/tests file on Linux, with unicorn; fails if the stub-execution classes skip
+#   rewrite      check_rewrite.py's own tests (synthetic modules through the real rewriter) on Linux and Windows (the PC packer runs there)
+#   host-linux   the host unit tests that build on Linux (t_android_*, file-backed pools, guest maps, the audio feeder), with ASan and UBSan
+#   apk          the launcher and the host built into an APK with the simulated packer (-PnxPackEngine=fake: no on-device Python stage), arm64
+# On a Forgejo instance, Actions reads .forgejo/workflows and ignores this folder while that one exists: copy this file there and set runs-on to the runner's labels.
+name: linux
+
+on:
+  pull_request:
+  push:
+    branches: [android, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  GAME: 040074A01BF12000   # Donkey Kong Bananza: the profile the host tests are built for (any Android profile does; the tests are about code)
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tool-tests:
+    name: Tool tests (Linux, with unicorn)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: .github/requirements/tools.txt
+      - name: Install the packages the tools import
+        run: python -m pip install -r .github/requirements/tools.txt
+      - name: Install spirv-val
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq spirv-tools
+      - name: The stub-execution tests run (none skipped for a missing unicorn)
+        run: |
+          python -m unittest -v dm/tools/tests/test_x18_select.py dm/tools/tests/test_x18_casp.py dm/tools/tests/test_x18_sysreg.py 2>&1 | tee x18.log
+          if grep -q "skipped 'optional ARM64 execution dependency" x18.log; then echo "::error::unicorn is missing: the x18 stub tests skipped"; exit 1; fi
+      - name: Every tool test file
+        env:
+          DM_GAME: ${{ env.GAME }}
+        run: |
+          mkdir -p logs; failed=()
+          for f in dm/tools/tests/test_*.py; do
+            echo "::group::$f"
+            python -m unittest "$f" > "logs/$(basename "$f").log" 2>&1 && echo ok || { failed+=("$f"); tail -30 "logs/$(basename "$f").log"; }
+            echo "::endgroup::"
+          done
+          if [ ${#failed[@]} -gt 0 ]; then printf '::error::%s failed\n' "${failed[@]}"; exit 1; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: logs-tool-tests-linux
+          path: logs/
+
+  rewrite:
+    name: Rewrite check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: .github/requirements/tools.txt
+      - name: Install the packages the tools import
+        run: python -m pip install -r .github/requirements/tools.txt
+      - name: check_rewrite.py and the rewriter end to end on synthetic modules
+        run: python -m unittest -v dm/tools/tests/test_check_rewrite.py dm/tools/tests/test_exclusive_windows.py dm/tools/tests/test_x18_select.py dm/tools/tests/test_x18_casp.py dm/tools/tests/test_x18_sysreg.py
+
+  host-linux:
+    name: Host unit tests that build on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # New: these tests had only run on the maintainers' Macs and phones. Until a first run on this job sets the baseline, a failure here is reported, not fatal.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install clang
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang make
+      - name: Linux-only targets (file-backed pools, guest maps, audio feeder)
+        run: make -C dm/host/tests GAME="$GAME" fileback guestmap audio-feed
+      - name: Android logic tests (t_android_*, t_lse_unaligned, t_pollwait, t_condvar)
+        run: |
+          cd dm/host/tests; mkdir -p build; failed=()
+          tests=$(grep -o 'build/t_android_[a-z0-9_]*' Makefile | sed 's#build/##' | sort -u; echo t_lse_unaligned t_pollwait t_condvar)
+          for t in $tests; do
+            echo "::group::$t"
+            if make -s GAME="$GAME" "build/$t" && ./build/"$t"; then echo "$t ok"; else failed+=("$t"); fi
+            echo "::endgroup::"
+          done
+          if [ ${#failed[@]} -gt 0 ]; then printf '::warning::%s failed\n' "${failed[@]}"; exit 1; fi
+
+  apk:
+    name: APK (simulated packer, arm64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: SDK packages build.gradle pins (NDK 28.2, CMake 3.22.1, platform 36)
+        # The runner image's SDK has its licences accepted already; this step accepts none
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "cmake;3.22.1" "platforms;android-36" "build-tools;36.0.0" > /dev/null'
+      - name: Build
+        working-directory: android/app
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
+        run: ./gradlew --no-daemon -PnxPackEngine=fake apk
+      - name: APK checksum (SHA256SUMS, the file a release carries for the updater: UpdateCheck.SUMS)
+        working-directory: android/app/out
+        run: |
+          ls -l
+          sha256sum *.apk | tee SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-fake-engine
+          path: android/app/out/
