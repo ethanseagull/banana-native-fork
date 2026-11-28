@@ -63,8 +63,10 @@ jobs:
         # lavapipe has no placed maps, so the selftest counts that one check failed and runs the rest on a mapped allocation: exit 1 with "NOT placed" is a pass here
         run: |
           mkdir -p logs; export LD_LIBRARY_PATH="$PWD/sdl3/out/lib" NX_HEADLESS=1 DM_VK_FD_ALIAS=0
-          # gdb: a crash prints the faulting thread's backtrace and every thread's (the host's own crash report needs the game's modules)
-          run() { timeout 900 gdb -q -batch -return-child-result -ex 'handle SIGSEGV stop' -ex run -ex 'bt 30' -ex 'thread apply all bt 8' --args ./build/nxhost_"$GAME" --vk-selftest 30; }
+          # a run that ends on a signal runs again under gdb for the backtraces (the host's own crash report needs the game's modules). gdb is not used
+          # for every run: after a clean exit its 'bt' fails and batch mode then exits 1 whatever the program returned
+          run() { timeout 900 ./build/nxhost_"$GAME" --vk-selftest 30; local r=$?
+                  [ $r -ge 128 ] && timeout 900 gdb -q -batch -ex run -ex 'bt 30' -ex 'thread apply all bt 8' --args ./build/nxhost_"$GAME" --vk-selftest 30; return $r; }
           verdict() {   # $1 log, $2 exit status
             if [ "$2" = 0 ]; then echo pass; elif [ "$2" = 1 ] && grep -q "NOT placed" "$1" && grep -q "selftest: .*FAILED" "$1"; then echo "pass (unplaced)"; else echo FAIL; fi
           }
@@ -86,7 +88,7 @@ jobs:
       - name: Capture two synthetic frames, replay the second
         run: |
           mkdir -p logs cap; export LD_LIBRARY_PATH="$PWD/sdl3/out/lib" NX_HEADLESS=1 DM_VK_FD_ALIAS=0
-          g() { timeout 600 gdb -q -batch -return-child-result -ex 'handle SIGSEGV stop' -ex run -ex 'bt 30' --args ./build/nxhost_"$GAME" "$@"; }
+          g() { timeout 600 ./build/nxhost_"$GAME" "$@"; local r=$?; [ $r -ge 128 ] && timeout 600 gdb -q -batch -ex run -ex 'bt 30' --args ./build/nxhost_"$GAME" "$@"; return $r; }
           set +e
           g --vk-capture-test "$PWD/cap/synthetic.nvncap" > logs/capture.log 2>&1; rc=$?
           echo "=== capture (exit $rc)"; grep -vE "^\[(New|Thread) " logs/capture.log | tail -40
