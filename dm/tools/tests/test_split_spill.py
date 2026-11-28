@@ -60,7 +60,7 @@ class Spill(unittest.TestCase):
         with mock.patch.dict(os.environ, {'DM_GAME': '01007BB017812000'}), mock.patch.object(ss, 'SPILL', 0), contextlib.redirect_stdout(io.StringIO()):
             with ss.pool(1, None, trees, {}) as ex: want = ss.pooled(ex, jobs, 1)
             p = ss.pool(2, None, trees, {})
-            self.assertIsInstance(p, ss.SpilledPool)
+            assert isinstance(p, ss.SpilledPool)   # (assert, not assertIsInstance: the type checker narrows p by it)
             self.assertTrue(os.path.isfile(p.path))
             with p as ex: got = ss.pooled(ex, jobs, 1)
         self.assertEqual(got, want)

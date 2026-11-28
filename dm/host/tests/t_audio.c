@@ -120,8 +120,10 @@ int main(void) {
     double total = (now_ns() - t0) / 1e6;
     h_au_Close(out2);
     int sig2 = atomic_load_explicit(&g_sig, memory_order_acquire);
-    int ok2 = got2 == 6 && order_ok && sig2 == 6 && total > 520;
-    printf("suspend / resume: released %d/6 in order=%d events %d (expected 6), total duration lower bound 520 ms, got %.0f ms %s\n", got2, order_ok, sig2, total, ok2 ? "✓" : "✗");
+    // Releases close together share one signal (hle_audio.c notify_release coalesces them, as a Horizon event is a flag, not a count): on a slow runner two of the six
+    // came at once and 5 events were counted (CI, 2026-11-28, 1102 ms). At least one, at most one per release
+    int ok2 = got2 == 6 && order_ok && sig2 >= 1 && sig2 <= 6 && total > 520;
+    printf("suspend / resume: released %d/6 in order=%d events %d (1 to 6: releases may share one), total duration lower bound 520 ms, got %.0f ms %s\n", got2, order_ok, sig2, total, ok2 ? "✓" : "✗");
     if (!ok2) return 1;
 
     // Scenario 3: the device stops calling back while the output plays (iOS does this when another audio session takes over, without telling the AudioUnit). 20 blocks of 100 ms; at 150 ms the AudioUnit is stopped behind the host's back.
