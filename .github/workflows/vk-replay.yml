@@ -43,7 +43,7 @@ jobs:
         with:
           path: sdl3/out
           key: sdl3-arm64-${{ env.SDL3_VER }}-headless
-      - name: SDL3 (no display or audio backends: the runs are headless)
+      - name: SDL3, no display or audio backends (the runs are headless)
         if: steps.sdl3.outputs.cache-hit != 'true'
         run: |
           git clone -q --depth 1 -b "$SDL3_VER" https://github.com/libsdl-org/SDL sdl3/src
