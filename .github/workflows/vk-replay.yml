@@ -9,7 +9,7 @@ name: vk-replay
 on:
   workflow_dispatch:
   push:
-    branches: [fork/vk-replay]
+    branches: [android, main, fork/vk-replay]
 
 permissions:
   contents: read
