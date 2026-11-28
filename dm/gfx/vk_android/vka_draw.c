@@ -17,6 +17,7 @@
 #include "vka_prepass.h"
 #include "vka_wbfollow.h"
 #include "vka_rplist.h"
+#include "vka_dsstore.h"
 #include <math.h>
 #include <stdio.h>
 #include <stddef.h>
@@ -211,6 +212,7 @@ static struct {
     int swrite;                                          // a draw of the pass wrote memory (storage buffers or images, raw global stores, a geometry shader's claim)
     int bar_pending;                                     // a game barrier came inside the pass and was taken there (vka_rp_game_barrier): the draws after it are checked (bar_hazard)
     int rt_cont, dread;                                  // SET_RT continued the pass; a draw of the pass sampled its depth attachment
+    int ds_none;                                         // bit 0 depth, bit 1 stencil: stored with STORE_OP_NONE (DM_VK_DS_STORE): no draw or clear of the pass may write it
     struct { vka_img *im, *sh; uint32_t lv, l0, nl, bw, bh; } bc[8]; int nbc;   // block-compressed targets drawn through their shadows (bcrt_attach), copied back at the pass end
 } R;
 // Inline uniform updates (OP_UPDATE_UB) that came with a render pass open (DM_VK_UB_DEFER, default 1): Vulkan forbids vkCmdCopyBuffer inside a rendering pass, and ending the
@@ -331,7 +333,7 @@ int vka_classic_rp(void) {   // decided once, after the device is made (V.imagel
         if (on) VLOG("classic render passes (DM_VK_CLASSIC_RP)"); else if (want) VRED("classic render passes (DM_VK_CLASSIC_RP) need imagelessFramebuffer, which this device lacks: dynamic rendering"); }
     return on > 0;
 }
-typedef struct { VkFormat cf[8]; uint32_t n; VkFormat ds; uint32_t d, s, samples, clear; } rpkey;   // clear: bit i colour i, bit 8 depth, bit 9 stencil
+typedef struct { VkFormat cf[8]; uint32_t n; VkFormat ds; uint32_t d, s, samples, clear; } rpkey;   // clear: bit i colour i, bit 8 depth, bit 9 stencil; bits 10 / 11: depth / stencil stored with STORE_OP_NONE
 _Static_assert(sizeof(rpkey) <= VKRL_KEYMAX, "rpkey fits the render pass list's key");
 // Every shape's render pass is kept for the run (the pipelines made against it hold no reference, but each pass begun with it does until its fence): the list grows, so a
 // shape past any cap never makes a new VkRenderPass per pass (the 256-entry array this was did, and leaked one at each). Passes and pipelines take separate objects of
@@ -351,8 +353,10 @@ static VkRenderPass rp_obtain(const rpkey *k, int use) {
         cr[i] = (VkAttachmentReference){na++, VK_IMAGE_LAYOUT_GENERAL};
     }
     if (k->ds) {
-        at[na] = (VkAttachmentDescription){0, k->ds, sc, k->d && (k->clear >> 8 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE,
-                                           k->s && (k->clear >> 9 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
+        at[na] = (VkAttachmentDescription){0, k->ds, sc, k->d && (k->clear >> 8 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
+                                           k->clear >> 10 & 1 ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE,
+                                           k->s && (k->clear >> 9 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
+                                           k->clear >> 11 & 1 ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
         dr = (VkAttachmentReference){na++, VK_IMAGE_LAYOUT_GENERAL};
     }
     VkSubpassDescription sd = {0, VK_PIPELINE_BIND_POINT_GRAPHICS, 0, NULL, k->n, cr, NULL, k->ds ? &dr : NULL, 0, NULL};
@@ -575,6 +579,24 @@ static void pass_redrawn(vka_img *const *im, int n) {
     for (int i = 0; i < n && ok; i++) ok = im[i] && im[i]->wr_prev && f - im[i]->wr_prev <= 2;
     vka_pso_redrawn = ok;
 }
+// Depth and stencil stores (vka_dsstore.h, DM_VK_DS_STORE): passes begun with a depth or stencil attachment, those that load one, those stored with STORE_OP_NONE,
+// those the look-ahead could not answer for, and passes ended early because a draw or clear the look-ahead did not reach would write an attachment stored with NONE
+static struct { uint64_t passes, loaded, none, unknown, split; } g_dsn;
+static vkds_state ds_of(const vka_dstate *d) {
+    vkds_state s; memset(&s, 0, sizeof s);
+    s.ds = d->ds; s.wm[0] = d->st_wmask[0]; s.wm[1] = d->st_wmask[1]; s.rd = d->rast_discard != 0;
+    return s;
+}
+int vka_ds_ahead(const p_set_rt *rt, const vkds_state *st, int hd, int hs);   // vka_exec.c: the look-ahead from the draw being replayed
+int vka_rp_rt_same_rec(const void *set_rt, void *pass_rt) { p_set_rt r; memcpy(&r, set_rt, sizeof r); return rt_same(&r, 1, (const p_set_rt *)pass_rt, 1); }
+void vka_rp_ds_stats(char *b, size_t n, double frames) {
+    static uint64_t p0, l0, z0, u0, s0;
+    if (frames <= 0 || g_dsn.passes == p0) { if (n) b[0] = 0; p0 = g_dsn.passes; l0 = g_dsn.loaded; z0 = g_dsn.none; u0 = g_dsn.unknown; s0 = g_dsn.split; return; }
+    snprintf(b, n, "depth / stencil stores per frame: %.1f passes with one, %.1f loading it, %.1f of those stored nothing (STORE_OP_NONE, DM_VK_DS_STORE), %.1f the look-ahead "
+                   "could not answer for; %.1f ended early by a write it did not reach", (g_dsn.passes - p0) / frames, (g_dsn.loaded - l0) / frames, (g_dsn.none - z0) / frames,
+             (g_dsn.unknown - u0) / frames, (g_dsn.split - s0) / frames);
+    p0 = g_dsn.passes; l0 = g_dsn.loaded; z0 = g_dsn.none; u0 = g_dsn.unknown; s0 = g_dsn.split;
+}
 // Opens the pass over the bound targets: 0 = it cannot (no target can be an attachment), logged
 static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d) {
     if (R.on) { if (!g_pass_keep || (rt_same(rt, has_rt, &R.rt, R.has_rt) && rp_area_fits(sc, has_sc, d, rt, has_rt))) return 1; vka_rp_end(); }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
@@ -674,6 +696,23 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
         else vka_clear_outside(c);
     }
     if (sp) sp = &sa;
+    // Depth and stencil stores (vka_dsstore.h; DM_VK_DS_STORE, live, default 1): a depth or stencil attachment the pass loads, that no clear at its begin writes and that
+    // neither this draw nor any draw the look-ahead reaches may write, is stored with STORE_OP_NONE. A later write ends the pass first (draw_body, vka_rp_clear)
+    if ((dp || sp) && VKA_ENV("DM_VK_DS_STORE", 1)) {
+        int cd = dp && da.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD, cs = sp && sa.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD;
+        for (int k = 0; k < nlate; k++) { if (late[k]->asp & VK_IMAGE_ASPECT_DEPTH_BIT) cd = 0; if (late[k]->asp & VK_IMAGE_ASPECT_STENCIL_BIT) cs = 0; }
+        g_dsn.passes++;
+        if (cd || cs) {
+            g_dsn.loaded++;
+            vkds_state st = ds_of(d);
+            int w = vkds_writes(&st, cd, cs) ? VKDS_WRITE : vka_ds_ahead(rt, &st, cd, cs);
+            if (w == VKDS_NONE) {
+                if (cd) { da.storeOp = VK_ATTACHMENT_STORE_OP_NONE; R.ds_none |= 1; }
+                if (cs) { sa.storeOp = VK_ATTACHMENT_STORE_OP_NONE; R.ds_none |= 2; }
+                g_dsn.none++;
+            } else if (w == VKDS_UNKNOWN) g_dsn.unknown++;
+        }
+    }
     if ((dp || sp) && VKA_ENV("DM_VK_LRZ_TOUCH", 0)) vka_lrz_touch(g_cb, s_im[8], dp && da.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD);   // Adreno LRZ (vka_tex.c), outside the pass
     #undef INAREA
     #undef WHOLE
@@ -683,7 +722,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
     if (vka_gp_active) {   // DM_VK_GPUPROF: what the pass is, for the step it ends
         char b[96]; size_t bn = (size_t)snprintf(b, sizeof b, "%ux%ux%u", w, h, layers);
         for (int i = 0; i < n && bn < sizeof b; i++) if (ca[i].imageView) bn += (size_t)snprintf(b + bn, sizeof b - bn, " c%d:%d%s", i, R.cf[i], ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "C" : "");
-        if (dp || sp) snprintf(b + bn, bn < sizeof b ? sizeof b - bn : 0, " d:%d%s", R.df ? R.df : R.sf, (dp ? dp : sp)->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "C" : "");
+        if (dp || sp) snprintf(b + bn, bn < sizeof b ? sizeof b - bn : 0, " d:%d%s%s", R.df ? R.df : R.sf, (dp ? dp : sp)->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "C" : "", R.ds_none ? "N" : "");
         vka_gp_pass(b);
     }
     R.classic = 0;
@@ -699,6 +738,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
         if (dp || sp) {
             k.ds = R.df ? R.df : R.sf; k.d = dp != NULL; k.s = sp != NULL;
             if (dp && dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << 8; if (sp && sp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << 9;
+            if (dp && dp->storeOp == VK_ATTACHMENT_STORE_OP_NONE) k.clear |= 1u << 10; if (sp && sp->storeOp == VK_ATTACHMENT_STORE_OP_NONE) k.clear |= 1u << 11;
             fk.a[na] = fb_att(s_im[8], s_lv[8], s_nl[8], k.ds); views[na] = da.imageView;
             cv[na].depthStencil.depth = da.clearValue.depthStencil.depth; cv[na++].depthStencil.stencil = sa.clearValue.depthStencil.stencil;
         }
@@ -790,6 +830,9 @@ int vka_rp_clear(const p_set_rt *rt, int has_rt, const vka_dstate *d, const vka_
     (void)d;
     if (!g_cb || !has_rt || !draws_on()) return 0;
     if (R.on && !rt_same(rt, has_rt, &R.rt, R.has_rt)) return 0;
+    if (R.on && c->ci < 0 && (((c->asp & VK_IMAGE_ASPECT_DEPTH_BIT) && (R.ds_none & 1)) || ((c->asp & VK_IMAGE_ASPECT_STENCIL_BIT) && (R.ds_none & 2)))) {
+        g_dsn.split++; vka_rp_end();   // a depth / stencil clear into an attachment the pass stores with STORE_OP_NONE (DM_VK_DS_STORE): it waits for the next pass instead
+    }
     if (!R.on) {
         if (PC.n && (!rt_same(rt, has_rt, &PC.rt, 1) || PC.n == NPC)) pc_flush();
         if (!PC.n) PC.rt = *rt;
@@ -2581,6 +2624,10 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         if (tstats) m = texstats_table(&d->b, sh[1]->key, g_res, n, ims, bs, ts, m, 64);   // DM_VK_TEX_STATS_TABLE: the record table's bindless textures too
         int on = R.on; vka_rp_end(); (void)on;
         vka_nan_inputs(g_cb, ims, bs, ts, m, tstats);
+    }
+    if (R.on && R.ds_none && rt_same(rt, has_rt, &R.rt, R.has_rt)) {   // DM_VK_DS_STORE: a write into an attachment the pass stores with STORE_OP_NONE ends it first
+        vkds_state st = ds_of(d);
+        if (vkds_writes(&st, (R.ds_none & 1) != 0, (R.ds_none & 2) != 0)) { g_dsn.split++; vka_rp_end(); }
     }
     if (!rp_begin(rt, has_rt, sc, has_sc, d)) { g_skipped++; return; }
     if ((R.df || R.sf) && !R.dread && depth_sampled(sh, d)) R.dread = 1;
