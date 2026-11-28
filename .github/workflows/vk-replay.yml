@@ -1,5 +1,7 @@
 # The Vulkan replay (dm/gfx/vk_android) on a software GPU, without a phone: the aarch64 Linux host (linux/) built natively on an arm64 runner and run against
-# Mesa's lavapipe with the Khronos validation layer. Probe: what lavapipe offers on the runner (the replay needs VK_EXT_map_memory_placed, vka_dev.c)
+# Mesa's lavapipe (llvmpipe) with the Khronos validation layer (DM_VK_VALIDATE=1).
+#   selftest   nxhost --vk-selftest: the replay's own frames (clears, a textured draw, a dispatch, readbacks; vka_selftest.c), no game files
+# lavapipe has no VK_EXT_map_memory_placed (Mesa 25.2 on the runner): the replay takes the path of a driver without placed maps, as on some Mali phones.
 name: vk-replay
 
 on:
@@ -10,23 +12,62 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: vk-replay-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GAME: 040074A01BF12000   # any Android profile: the selftest draws no game
+  SDL3_VER: release-3.4.2   # linux/build-sdl3.sh's
+
 defaults:
   run:
     shell: bash
 
 jobs:
-  probe:
-    name: lavapipe on arm64
+  selftest:
+    name: Vulkan selftest on lavapipe (arm64)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
-      - name: Mesa, the Vulkan tools and the validation layer
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq mesa-vulkan-drivers vulkan-tools vulkan-validationlayers > /dev/null
-      - name: What lavapipe offers
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compiler, Vulkan loader, lavapipe and the validation layer
         run: |
-          uname -m; dpkg -l mesa-vulkan-drivers | tail -1
-          vulkaninfo --summary 2>&1 | head -60
-          for e in VK_EXT_map_memory_placed VK_KHR_buffer_device_address VK_EXT_descriptor_indexing VK_KHR_timeline_semaphore VK_EXT_graphics_pipeline_library VK_EXT_mesh_shader VK_KHR_dynamic_rendering; do
-            printf '%-36s %s\n' "$e" "$(vulkaninfo 2>/dev/null | grep -c "$e")"
-          done
-          vulkaninfo 2>/dev/null | grep -iE "memoryMapPlaced|memoryMapRangePlaced|memoryUnmapReserve|minPlacedMemoryMapAlignment"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld cmake ninja-build python3 libvulkan-dev zlib1g-dev libxcb1-dev mesa-vulkan-drivers vulkan-tools vulkan-validationlayers > /dev/null
+      - name: SDL3 from cache
+        id: sdl3
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: sdl3/out
+          key: sdl3-arm64-${{ env.SDL3_VER }}-headless
+      - name: SDL3 (no display or audio backends: the runs are headless)
+        if: steps.sdl3.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --depth 1 -b "$SDL3_VER" https://github.com/libsdl-org/SDL sdl3/src
+          cmake -S sdl3/src -B sdl3/b -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/sdl3/out" -DSDL_SHARED=ON -DSDL_STATIC=OFF \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_KMSDRM=OFF -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_PIPEWIRE=OFF -DSDL_PULSEAUDIO=OFF \
+            -DSDL_ALSA=OFF -DSDL_JACK=OFF -DSDL_SNDIO=OFF -DSDL_UNIX_CONSOLE_BUILD=ON > /dev/null
+          ninja -C sdl3/b install > /dev/null
+      - name: Build nxhost (linux/host, native aarch64)
+        run: |
+          cmake -S linux/host -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_ASM_COMPILER=clang -DGAME="$GAME" -DNX_SYSROOT="$PWD/sdl3/out" > /dev/null
+          ninja -C build -k 0 2>&1 | grep -E "error|warning: (implicit|incompatible)" | head -100 || true
+          ninja -C build | tail -3
+      - name: Selftest on lavapipe with validation
+        run: |
+          mkdir -p logs; export LD_LIBRARY_PATH="$PWD/sdl3/out/lib"
+          set +e
+          NX_HEADLESS=1 DM_VK_VALIDATE=1 timeout 600 ./build/nxhost_"$GAME" --vk-selftest 30 > logs/selftest.log 2>&1; rc=$?
+          set -e
+          grep -vE "^Validation (Error|Warning|Performance)" logs/selftest.log | tail -80
+          echo "--- validation messages by VUID"
+          grep -oE "^Validation (Error|Warning)[^\[]*\[ [A-Za-z0-9_:-]+" logs/selftest.log | sed 's/.*\[ //' | sort | uniq -c | sort -rn | head -40
+          echo "selftest exit $rc"; exit $rc
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: logs-vk-selftest
+          path: logs/
