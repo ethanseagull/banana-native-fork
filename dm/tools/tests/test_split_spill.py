@@ -56,8 +56,8 @@ class Spill(unittest.TestCase):
         if multiprocessing.get_start_method() == 'fork': self.skipTest('workers are forked here: their arguments are not pickled')
         jobs = [(str(REPO / 'README.md'), 'README.md')]
         trees = {('t', i): b'x' * 64 for i in range(64)}
-        with mock.patch.dict(os.environ, {'DM_GAME': '01007BB017812000'}), mock.patch.object(ss, 'SPILL', 0), mock.patch.object(tempfile, 'tempdir', self.tmp), \
-             contextlib.redirect_stdout(io.StringIO()):
+        # (the system's temporary folder: multiprocessing keeps the forkserver's socket there, so a folder of this test's would be removed under a later pool)
+        with mock.patch.dict(os.environ, {'DM_GAME': '01007BB017812000'}), mock.patch.object(ss, 'SPILL', 0), contextlib.redirect_stdout(io.StringIO()):
             with ss.pool(1, None, trees, {}) as ex: want = ss.pooled(ex, jobs, 1)
             p = ss.pool(2, None, trees, {})
             self.assertIsInstance(p, ss.SpilledPool)

@@ -52,13 +52,19 @@ jobs:
       - name: Every tool test file
         env:
           DM_GAME: ${{ env.GAME }}
+        # Files that cannot pass on Linux, skipped by name (first run, 2026-11-28). They need the Mac: host_msl, regress (libproc.dylib); nsp_mac_app, own_compilers
+        # (Xcode, the Metal compiler); spirv_cross_pin (the committed Mac binary, lipo). Or they build C that only Apple clang takes: nsp (t_nup_dump), romfs_image
+        # (gcc's -Wmisleading-indentation), vk_encoder_wait, vka_memu. Each is a test to fix, not to drop: remove its name once it passes here
         run: |
-          mkdir -p logs; failed=()
+          mac_only=" test_host_msl.py test_regress.py test_nsp_mac_app.py test_own_compilers.py test_spirv_cross_pin.py test_nsp.py test_romfs_image.py test_vk_encoder_wait.py test_vka_memu.py "
+          mkdir -p logs; failed=(); skipped=()
           for f in dm/tools/tests/test_*.py; do
+            if [[ "$mac_only" == *" $(basename "$f") "* ]]; then skipped+=("$(basename "$f")"); continue; fi
             echo "::group::$f"
             python -m unittest "$f" > "logs/$(basename "$f").log" 2>&1 && echo ok || { failed+=("$f"); tail -30 "logs/$(basename "$f").log"; }
             echo "::endgroup::"
           done
+          echo "skipped on Linux: ${skipped[*]}"
           if [ ${#failed[@]} -gt 0 ]; then printf '::error::%s failed\n' "${failed[@]}"; exit 1; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -92,8 +98,6 @@ jobs:
     name: Host unit tests that build on Linux
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # New: these tests had only run on the maintainers' Macs and phones. Until a first run on this job sets the baseline, a failure here is reported, not fatal.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -102,10 +106,11 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq clang make
       - name: Linux-only targets (file-backed pools, guest maps, audio feeder)
         run: make -C dm/host/tests GAME="$GAME" fileback guestmap audio-feed
-      - name: Android logic tests (t_android_*, t_lse_unaligned, t_pollwait, t_condvar)
+      # t_pollwait and t_condvar include dm.h, which builds only for Apple platforms or Android arm64 (plat.h): tests.yml runs them on macOS
+      - name: Android logic tests (t_android_*, t_lse_unaligned)
         run: |
           cd dm/host/tests; mkdir -p build; failed=()
-          tests=$(grep -o 'build/t_android_[a-z0-9_]*' Makefile | sed 's#build/##' | sort -u; echo t_lse_unaligned t_pollwait t_condvar)
+          tests=$(grep -o 'build/t_android_[a-z0-9_]*' Makefile | sed 's#build/##' | sort -u; echo t_lse_unaligned)
           for t in $tests; do
             echo "::group::$t"
             if make -s GAME="$GAME" "build/$t" && ./build/"$t"; then echo "$t ok"; else failed+=("$t"); fi
