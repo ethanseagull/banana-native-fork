@@ -636,6 +636,7 @@ DM_VK_MESH	developer	Graphics			text		On; off with Qualcomm's driver, where mesh
 DM_VK_MESH_EMU	developer	Graphics			text			both							
 DM_VK_MESH_EMU_BAR	developer	Graphics			text			both							
 DM_VK_MESH_EMU_MB	developer	Graphics			text			both							
+DM_VK_MESH_EMU_RT	developer	Graphics			text			both							
 DM_VK_MESH_IND	developer	Graphics			text			both							
 DM_VK_MESH_LOG	developer	Diagnostics			text			both							
 DM_VK_MESH_PREPASS_DEPTH	developer	Graphics			text			both							

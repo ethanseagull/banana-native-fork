@@ -1746,6 +1746,14 @@ static int g_memu_cover; static uint64_t g_memu_sub = ~0ull; static vka_dstate g
 enum { MEMU_STOP_BARRIER, MEMU_STOP_UB, MEMU_STOP_RT, MEMU_STOP_DISPATCH, MEMU_STOP_COPY, MEMU_STOP_WAIT, MEMU_STOP_COND, MEMU_STOP_OTHER, MEMU_STOP_LIMIT, MEMU_STOP_HOIST, MEMU_STOP_N };
 static uint64_t g_memu_stop[MEMU_STOP_N];
 static int memu_cross(void) { return VKA_ENV("DM_VK_MESH_EMU_BAR", 1) && VKA_ENV("DM_VK_BAR_KEEP", 1); }
+// Render target records (DM_VK_MESH_EMU_RT, live, default 1): a SET_RT of the targets already bound leaves the pass open (vka_rp_set_rt, with DM_VK_PASS_KEEP), and
+// it changes nothing a task or mesh shader reads, so the look-ahead goes on past it, and so does the coverage (g_memu_cover). It stopped there before: Mario Kart
+// World binds its targets again about 11 times a frame between draws of one pass, and the next mesh draw ended the pass (a store and a load of every attachment
+// on a tiler, a full barrier) for a batch of its own (Retroid Pocket 6, Turnip v32, 2026-11-30: 11 split passes and 12 batches a frame). Other targets still stop it
+int vka_rp_rt_same_rec(const void *set_rt, void *pass_rt);   // vka_draw.c
+static int memu_rt_cross(uint32_t op, const void *a, uint32_t size) {
+    return op == OP_SET_RT && size >= 8 + sizeof(p_set_rt) && S.has_rt && VKA_ENV("DM_VK_MESH_EMU_RT", 1) && vka_rp_rt_same_rec(a, (void *)&S.rt);
+}
 static int memu_stop_kind(uint32_t op) {
     switch (op) {
     case OP_BARRIER: return MEMU_STOP_BARRIER;
@@ -1789,6 +1797,7 @@ static int memu_walk(const uint8_t *p, int phase) {
         if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
         if (h.op == OP_CALL) { if (nret == 17) break; ret[nret++] = p + h.size; memcpy(&p, a, 8); continue; }
         if (h.op == OP_BARRIER && cross && h.size >= 8) { bars++; p += h.size; continue; }
+        if (memu_rt_cross(h.op, a, h.size)) { p += h.size; continue; }   // the same targets again (DM_VK_MESH_EMU_RT)
         if (!memu_allowed(h.op) || h.size < 8) { stop = memu_stop_kind(h.op); break; }
         if (h.op == OP_DRAW) { p_draw t; const p_draw *d = draw_rec(a, h.size, &t);
             if (d->prim == NVN_PRIM_MESH && !d->mdi_cnt) {
@@ -1825,7 +1834,6 @@ static void memu_before_draw(const uint8_t *p, const p_draw *d) {
 // Depth and stencil stores (vka_dsstore.h, DM_VK_DS_STORE): vka_draw.c rp_begin asks, for the draw being replayed (g_ds_rec), whether a draw after it in the pass may
 // write the depth (hd) or stencil (hs) attachment. A draw recorded outside this walk (no record) gets VKDS_UNKNOWN: the attachment is stored as before
 static const uint8_t *g_ds_rec;
-int vka_rp_rt_same_rec(const void *set_rt, void *pass_rt);   // vka_draw.c
 int vka_ds_ahead(const p_set_rt *rt, const vkds_state *st, int hd, int hs) {
     if (!g_ds_rec) return VKDS_UNKNOWN;
     op_hdr h; memcpy(&h, g_ds_rec, sizeof h);
@@ -1849,7 +1857,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         op_hdr h; memcpy(&h, p, sizeof h);
         const void *a = p + 8;
         if ((h.op == OP_DRAW || h.op == OP_DRAW_IDX) && h.size >= 8 && mdi_rest(h.op, a, h.size)) { p += h.size; continue; }
-        if (g_memu_cover && !memu_allowed(h.op) && !(h.op == OP_BARRIER && memu_cross())) g_memu_cover = 0;   // (mesh draws through compute: the look-ahead stopped here)
+        if (g_memu_cover && !memu_allowed(h.op) && !(h.op == OP_BARRIER && memu_cross()) && !memu_rt_cross(h.op, a, h.size)) g_memu_cover = 0;   // (mesh draws through compute: the look-ahead stopped here)
         int bar_kept = 0;   // a game barrier taken inside the open pass (vka_rp_game_barrier): no pass end, no full barrier
         switch (h.op) {   // GPU work other than a dispatch: after the barrier the dispatches before it left pending (vka_draw.c "Dispatch order"), and before a part ends at a draw
         case OP_DRAW: case OP_DRAW_IDX: case OP_DRAW_TEX: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_CLEAR_TEX: case OP_CLEAR_BUF: case OP_COPY_B2B: case OP_COPY_B2T:
