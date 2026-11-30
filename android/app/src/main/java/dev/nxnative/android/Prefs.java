@@ -598,9 +598,9 @@ final class Prefs {
         if (on) s.add(key); else s.remove(key);
         cheatsOn(c, titleId, s);
     }
-    /** Game settings › Instanced draws (DM_VK_INSTANCE): runs of draws that repeat one mesh drawn as one instanced draw. On by default since 2026-11-30 (fewer draws to record; a GPU loss on Adreno 830 with Turnip,
-     *  open, is why it was off: turn it off there) */
-    static boolean instancedDraws(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_instance", titleId), true); }
+    /** Game settings › Instanced draws (DM_VK_INSTANCE): runs of draws that repeat one mesh drawn as one instanced draw. Off by default: a GPU loss on Adreno 830 with Turnip (open), and on the Retroid Pocket 6's
+     *  system driver (Adreno 740, 69e13475cb) Mario Kart World crashed in vkCreateGraphicsPipelines (SIGBUS) right after its first instanced variants (2026-11-30) */
+    static boolean instancedDraws(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_instance", titleId), false); }
     static void instancedDraws(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("vk_instance", titleId), on).commit(); }
     /** Game settings › Background pipelines (DM_VK_PSO_ASYNC): a pipeline the cache doesn't have yet is made on two background threads instead of on the frame,
      *  so a cold cache gives a short pop-in instead of a freeze (Bananza's heaviest area with an empty cache: worst frame 8.1 s → 3.7 s). On by default */

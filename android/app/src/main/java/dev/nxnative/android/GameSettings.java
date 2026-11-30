@@ -511,8 +511,8 @@ final class GameSettings {
 
         // ---- Advanced: for testers ----
         advanced.add(new Ui.Setting(a, "⏲️", Tx.s(R.string.game_gpu_timing), v -> gpuTiming(a, g, again)).value(gpuTsLabel(a, id)).note(Tx.s(R.string.game_what_the_game_s_gpu)).chevron(a));
-        // Speed-ups that pay off most on Qualcomm's driver (fewer draws for the GPU, less CPU a render pass); on by default since 2026-11-30 (with either on, a tester lost the
-        // GPU on Adreno 830 with Turnip in 1-2 of 5 starts: open), each one can be turned off alone
+        // Speed-ups that pay off most on Qualcomm's driver (fewer draws for the GPU, less CPU a render pass); Classic render passes on by default since 2026-11-30, Instanced draws off (a GPU loss on
+        // Adreno 830 with Turnip in 1-2 of 5 starts, open; a driver crash making an instanced variant on the Retroid Pocket 6), each one can be turned on or off alone
         advanced.add(new Ui.Setting(a, "🧩", Tx.s(R.string.game_instanced_draws), null).toggle(a, Prefs.instancedDraws(a, id), (b, on) -> Prefs.instancedDraws(a, id, on))
                 .says(Tx.s(R.string.game_repeated_meshes_drawn_as_one), Tx.s(R.string.game_one_draw_per_mesh)));
         advanced.add(new Ui.Setting(a, "🧱", Tx.s(R.string.game_classic_render_passes), null).toggle(a, Prefs.classicPasses(a, id), (b, on) -> Prefs.classicPasses(a, id, on))
