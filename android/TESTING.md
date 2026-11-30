@@ -313,6 +313,16 @@ With `DM_DEVTOOLS=1`, `android/tools/dkpose save|load <name>` keeps DK's positio
 
 `DM_VK_SHADER_STATS=1` logs the shader sets a scene spends its draws and vertices on; `DM_VK_BISECT=<stage>:<mask>:<value>` drops the draws whose shader of that stage matches, live, to halve your way to one shader; `DM_VK_SKIP_FS` drops one pixel shader's draws; `DM_VK_SPV_OVERRIDE=<original.spv>:<patched.spv>` swaps a hand-edited module in (matched by its bytes, restart), so a fix can be tried in the shader before the translator or the host is touched ([env switches](../docs/env_switches.tsv)).
 
+## A/B of speed switches
+
+Many of the replay's speed changes ship with a switch, and several have never been measured on a phone: some are off until someone does, others are on by default without a measurement. `scripts/ab_android.py` measures them all in one session of one game, from a PC (Windows, Linux or macOS) with adb:
+
+1. Start the game in the test app (`dev.nxnative.android`) and go to a busy scene that stays the same: stand still in a level with plenty on screen (a menu or a loading screen measures nothing). Leave the controls alone while it runs.
+2. Run `python scripts/ab_android.py` (`--list` shows what it will try). It needs no restart: each switch is set live ([Live control](#live-control)), a few frames settle, and the replay's per-frame lines give each frame's time, recording (CPU) time and GPU time. Windows alternate A B B A A B (the default against the switch), so heat and drift fall on both sides; a first pair that changes nothing shows the noise. Each switch is cleared again afterwards. About 10 minutes for the default list at 30 fps.
+3. Read `ab-results/<date-time>/results.md`: a row per switch (medians, A → B, and "faster", "slower" or "same") and a list of the switches to make default. `--shots` also saves a screenshot of each switch at each value, to check that the picture did not change.
+
+The default list (`--preset rp6`) is for the Snapdragon 8 Gen 2 handhelds (Retroid Pocket 6, AYN Thor; Adreno 740): `DM_VK_INSTANCE`, `DM_VK_PUSH_DELTA` and `DM_VK_LRZ_TOUCH` turned on, and `DM_VK_DS_STORE`, `DM_VK_BAR_KEEP`, `DM_VK_BAR_NARROW`, `DM_VK_VIN_SKIP`, `DM_VK_DRV_STAMP`, `DM_VK_GW_SORT_KEEP`, `DM_VK_ENC_TAIL` and `DM_VK_REPLAY_NICE` turned off (each was made default without a phone A/B). `--switch KEY=VALUE[/DEFAULT]` measures switches of your own instead. A switch the replay reads only at start (`DM_VK_CLASSIC_RP`) cannot be measured in one run: the script says so; compare two runs started with and without it (`nxrun -e`). A game held at its frame rate (30 fps with time to spare) shows a gain as lower recording and GPU time rather than a shorter frame. Run each round on the system driver and on Turnip (`DM_VK_DRIVER`), as every round does ([Custom GPU drivers](README.md#custom-gpu-drivers)).
+
 ## Test 2: graphics self-test
 
 No game or pack needed: it checks the Vulkan device, placed guest memory, the NVN replay (clears, copies, a draw and a compute dispatch through the shader library path) and the present on the phone. Install the APK (step 2), start the log on the Mac, open nxnative and tap **Graphics self-test**:

@@ -26,3 +26,6 @@ STUTTER-TEST*.md
 linux/build/
 linux/sysroot/
 dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate-linux
+
+# scripts/ab_android.py results (a phone's A/B of the speed switches)
+ab-results/
